@@ -2,8 +2,9 @@
 
 Reads the CSV files in ./data (extracted from the MODFLOW 6 profiler output, the
 memory summaries in the per-rank listing files, the HPC partition files and the
-model input), plus the 32p rerun with ngwm_043 and ngwm_056 swapped between ranks
-(swap32_*.csv) and the outer-iteration histories (outer_iterations.csv);
+model input), plus the reruns at 16, 32, 64 and 128 processes with a partition that
+keeps ngwm_043 on the rank of ngwm_049 (swap_*.csv) and the outer-iteration histories
+(outer_iterations.csv);
 writes ./data/derived_scaling.csv and the figures to ./figures.
 
 Run from anywhere:  pixi run python doc/snellius-scaling/conus/plot_scaling.py
@@ -32,7 +33,7 @@ STACK = ["#257de0", "#f47230", "#00b894", "#f2a600"]
 INK = "#191919"
 INK2 = "#666666"
 GRID = "#e6e6e6"
-SWAP_LABEL = "32p, 043/056 swapped"
+SWAP_LABEL = "043 with 049 (partition rule)"
 
 mpl.rcParams.update(
     {
@@ -117,19 +118,22 @@ inner = {n: int(runs[n]["inner"]) for n in NPROCS}
 nodes = {n: int(runs[n]["nodes"]) for n in NPROCS}
 t_it = {n: r0(n, "linsolve_s") / inner[n] for n in NPROCS}  # s per inner iteration
 
-# the 32p rerun with ngwm_043 on the same rank as ngwm_049
-swap_run = read_csv("swap32_run.csv")[0]
-swap_ranks = {
-    int(r["rank"]): {k: float(v) for k, v in r.items()}
-    for r in read_csv("swap32_ranks.csv")
-}
-swap_part = {r["model"]: int(r["rank"]) for r in read_csv("swap32_partition.csv")}
-SW = 32
-sw_run = swap_ranks[0]["run_s"]
-sw_outer, sw_inner = int(swap_run["outer"]), int(swap_run["inner"])
-sw_t_it = swap_ranks[0]["linsolve_s"] / sw_inner
-sw_eff_wall = run_s[BASE_N] / sw_run / (SW / BASE_N)
-sw_eff_it = t_it[BASE_N] / sw_t_it / (SW / BASE_N)
+# the reruns with ngwm_043 on the same rank as ngwm_049 (one other model swapped back)
+swap_runs = {int(r["nproc"]): r for r in read_csv("swap_runs.csv")}
+SWN = sorted(swap_runs)
+swap_ranks = defaultdict(dict)
+for r in read_csv("swap_ranks.csv"):
+    swap_ranks[int(r["nproc"])][int(r["rank"])] = {k: float(v) for k, v in r.items()}
+swap_part = defaultdict(dict)
+for r in read_csv("swap_partitions.csv"):
+    swap_part[int(r["nproc"])][r["model"]] = int(r["rank"])
+sw_run = {n: swap_ranks[n][0]["run_s"] for n in SWN}
+sw_outer = {n: int(swap_runs[n]["outer"]) for n in SWN}
+sw_inner = {n: int(swap_runs[n]["inner"]) for n in SWN}
+sw_t_it = {n: swap_ranks[n][0]["linsolve_s"] / sw_inner[n] for n in SWN}
+sw_eff_wall = {n: run_s[BASE_N] / sw_run[n] / (n / BASE_N) for n in SWN}
+sw_eff_it = {n: t_it[BASE_N] / sw_t_it[n] / (n / BASE_N) for n in SWN}
+xs = np.array(SWN, float)
 
 eff_wall = {n: run_s[BASE_N] / run_s[n] / (n / BASE_N) for n in N8}
 eff_it = {n: t_it[BASE_N] / t_it[n] / (n / BASE_N) for n in N8}
@@ -162,12 +166,15 @@ r2_mem = (
     / ((A[:, 2] - A[:, 2].mean()) ** 2).sum()
 )
 mem_tot = {n: sum(v["mem_gb"] for v in ranks[n].values()) for n in NPROCS}
-sw_cross = sum(
-    int(x["nexg"])
-    for x in exchanges
-    if swap_part[x["model1"]] != swap_part[x["model2"]]
-)
-sw_mem = sum(v["mem_gb"] for v in swap_ranks.values())
+sw_cross = {
+    n: sum(
+        int(x["nexg"])
+        for x in exchanges
+        if swap_part[n][x["model1"]] != swap_part[n][x["model2"]]
+    )
+    for n in SWN
+}
+sw_mem = {n: sum(v["mem_gb"] for v in swap_ranks[n].values()) for n in SWN}
 
 with open(DATA / "derived_scaling.csv", "w", newline="") as f:
     w = csv.writer(f, lineterminator="\n")
@@ -202,21 +209,22 @@ with open(DATA / "derived_scaling.csv", "w", newline="") as f:
                 f"{mem_tot[n]:.1f}",
             ]
         )
-    w.writerow(
-        [
-            "32_swap",
-            4,
-            8,
-            f"{sw_run:.1f}",
-            sw_outer,
-            sw_inner,
-            f"{sw_t_it:.4f}",
-            f"{sw_eff_wall:.3f}",
-            f"{sw_eff_it:.3f}",
-            sw_cross,
-            f"{sw_mem:.1f}",
-        ]
-    )
+    for n in SWN:
+        w.writerow(
+            [
+                f"{n}_swap",
+                swap_runs[n]["nodes"],
+                8,
+                f"{sw_run[n]:.1f}",
+                sw_outer[n],
+                sw_inner[n],
+                f"{sw_t_it[n]:.4f}",
+                f"{sw_eff_wall[n]:.3f}",
+                f"{sw_eff_it[n]:.3f}",
+                sw_cross[n],
+                f"{sw_mem[n]:.1f}",
+            ]
+        )
 
 x = np.array(NPROCS, float)
 x8 = np.array(N8, float)
@@ -249,11 +257,12 @@ ax.plot(
     label="4 ranks per node",
 )
 ax.plot(
-    [SW],
-    [sw_run],
-    ls="none",
+    xs,
+    [sw_run[n] for n in SWN],
+    ls=(0, (2, 2)),
+    lw=1.2,
     marker="D",
-    ms=6,
+    ms=5,
     color=C2,
     zorder=4,
     label=SWAP_LABEL,
@@ -286,13 +295,25 @@ ax.plot(
     label="linear solve per inner iteration",
 )
 ax.plot(x8, [eff_wall[n] for n in N8], color=C1, marker="o", label="wall-clock")
-ax.plot([SW], [sw_eff_it], ls="none", marker="D", ms=6, mfc="white", mec=INK, mew=1.5)
 ax.plot(
-    [SW],
-    [sw_eff_wall],
-    ls="none",
+    xs,
+    [sw_eff_it[n] for n in SWN],
+    ls=(0, (2, 2)),
+    lw=1.0,
     marker="D",
-    ms=6,
+    ms=5,
+    mfc="white",
+    mec=INK,
+    mew=1.2,
+    color=INK,
+)
+ax.plot(
+    xs,
+    [sw_eff_wall[n] for n in SWN],
+    ls=(0, (2, 2)),
+    lw=1.0,
+    marker="D",
+    ms=5,
     color=INK,
     label=SWAP_LABEL + " (open: per inner iteration)",
 )
@@ -312,20 +333,29 @@ for ax_, val, title, lab in (
     (axb, inner, "(b) Inner (BiCGSTAB) iterations", "inner iterations"),
 ):
     shade_4ppn(ax_)
-    ax_.plot(x, [val[n] for n in NPROCS], color=C1, marker="o")
+    ax_.plot(x, [val[n] for n in NPROCS], color=C1, marker="o", label="original")
     sv = sw_outer if val is outer else sw_inner
     ax_.plot(
-        [SW], [sv], ls="none", marker="D", ms=6, color=C2, zorder=4, label=SWAP_LABEL
-    )
-    ax_.annotate(
-        f"{sv:,}",
-        (SW, sv),
-        textcoords="offset points",
-        xytext=(0, -14),
-        ha="center",
-        fontsize=8,
+        xs,
+        [sv[n] for n in SWN],
+        ls=(0, (2, 2)),
+        lw=1.2,
+        marker="D",
+        ms=5,
         color=C2,
+        zorder=4,
+        label=SWAP_LABEL,
     )
+    for n in SWN:
+        ax_.annotate(
+            f"{sv[n]:,}",
+            (n, sv[n]),
+            textcoords="offset points",
+            xytext=(0, -13),
+            ha="center",
+            fontsize=7.5,
+            color=C2,
+        )
     ax_.legend(loc="lower right", fontsize=8)
     ax_.set_ylim(0, max(val.values()) * 1.15)
     ax_.set_ylabel(lab)
@@ -405,11 +435,27 @@ pred = (
 axb.plot(
     ce / 1e3, pred, color=INK2, lw=1, ls=(0, (4, 3)), label="fit, summed over ranks"
 )
-axb.legend(loc="lower right")
-axb.scatter(ce / 1e3, mt, s=28, color=C1, edgecolor="white", linewidth=0.8, zorder=3)
 axb.scatter(
-    [sw_cross / 1e3], [sw_mem], s=34, marker="D", color=C2, edgecolor="white", zorder=4
+    ce / 1e3,
+    mt,
+    s=28,
+    color=C1,
+    edgecolor="white",
+    linewidth=0.8,
+    zorder=3,
+    label="original",
 )
+axb.scatter(
+    [sw_cross[n] / 1e3 for n in SWN],
+    [sw_mem[n] for n in SWN],
+    s=34,
+    marker="D",
+    color=C2,
+    edgecolor="white",
+    zorder=4,
+    label=SWAP_LABEL,
+)
+axb.legend(loc="lower right")
 for n, xv, yv in zip(NPROCS, ce, mt):
     axb.annotate(
         f"{n}p",
@@ -501,35 +547,20 @@ ax.set_title("Drain conductances and the cell that limits convergence at 32p")
 ax.legend(loc="lower left", fontsize=8)
 save(fig, "fig6_drain_conductance")
 
-# ------------------------- fig 7: outer-iteration histories and the 32p swap
+# ------------- fig 7: outer-iteration histories, original vs. partition rule
 OUTER_DVCLOSE = 1e-4
 hist_o = defaultdict(list)
 for r in read_csv("outer_iterations.csv"):
     hist_o[r["run"]].append(
         (int(r["outer"]), int(r["inner"]), float(r["max_abs_change"]))
     )
-styles = (
-    ("16p", "16p", "#b3b3b3", (0, (1, 1.5))),
-    ("64p", "64p", "#999999", (0, (4, 2))),
-    ("128p", "128p", "#bfbfbf", (0, (6, 2, 1, 2))),
-    ("32p", "32p, original partition", C1, "-"),
-    ("32p_swap", SWAP_LABEL, C2, "-"),
-)
-fig, (axa, axb) = plt.subplots(1, 2, figsize=(10.0, 3.9))
-for key, lab, col, ls in styles:
-    h = np.array(hist_o[key])
-    lw = 2.0 if key.startswith("32p") else 1.4
-    axa.plot(h[:, 0], np.cumsum(h[:, 1]), color=col, ls=ls, lw=lw, label=lab)
-    axb.plot(h[:, 0], h[:, 2], color=col, ls=ls, lw=lw if lw > 1.5 else 1.0, label=lab)
-    axa.annotate(
-        f"{int(h[:, 1].sum()):,}",
-        (h[-1, 0], h[:, 1].sum()),
-        textcoords="offset points",
-        xytext=(4, 0),
-        va="center",
-        fontsize=7.5,
-        color=col if key.startswith("32p") else INK2,
-    )
+LS = {16: (0, (1, 1.2)), 32: "-", 64: (0, (4, 2)), 128: (0, (6, 2, 1, 2))}
+fig, (axa, axb) = plt.subplots(1, 2, figsize=(10.0, 4.1))
+for n in SWN:
+    for key, col in ((f"{n}p", C1), (f"{n}p_swap", C2)):
+        h = np.array(hist_o[key])
+        axa.plot(h[:, 0], np.cumsum(h[:, 1]), color=col, ls=LS[n], lw=1.5)
+        axb.plot(h[:, 0], h[:, 2], color=col, ls=LS[n], lw=1.1)
 axa.axhline(5000, color=INK2, lw=0.8)
 axa.text(
     110,
@@ -539,11 +570,16 @@ axa.text(
     color=INK2,
     va="top",
 )
+# legend: colour = partition, line style = number of processes
+handles = [
+    mpl.lines.Line2D([], [], color=C1, lw=2, label="original partition"),
+    mpl.lines.Line2D([], [], color=C2, lw=2, label=SWAP_LABEL),
+] + [mpl.lines.Line2D([], [], color=INK2, ls=LS[n], lw=1.5, label=f"{n}p") for n in SWN]
+axa.legend(handles=handles, loc="lower right", fontsize=7.5, ncol=2)
 axa.set_xlabel("outer iteration")
 axa.set_ylabel("cumulative inner iterations")
 axa.set_title("(a) Cumulative inner iterations")
 axa.set_xlim(0, 450)
-axa.legend(loc="lower right", fontsize=8)
 axb.axhline(OUTER_DVCLOSE, color=INK, lw=1.0, ls=(0, (4, 3)))
 axb.text(5, OUTER_DVCLOSE * 1.6, "OUTER_DVCLOSE", fontsize=7.5, color=INK)
 axb.set_yscale("log")
@@ -553,7 +589,11 @@ axb.set_ylabel("largest |head change|, all ranks")
 axb.set_title("(b) Nonlinear convergence")
 save(fig, "fig7_swap_test")
 
-print(
-    f"32p swap: run {sw_run:.1f} outer {sw_outer} inner {sw_inner} s/it {sw_t_it:.4f} "
-    f"Ewall {sw_eff_wall:.2f} Eit {sw_eff_it:.2f} cross {sw_cross} mem {sw_mem:.1f}"
-)
+for n in SWN:
+    print(
+        f"{n:4d} swap: run {sw_run[n]:.1f} ({sw_run[n] / run_s[n] - 1:+.1%}) "
+        f"outer {sw_outer[n]} (orig {outer[n]}) inner {sw_inner[n]} (orig {inner[n]}) "
+        f"s/it {sw_t_it[n]:.4f} (orig {t_it[n]:.4f}) "
+        f"Ewall {sw_eff_wall[n]:.2f} Eit {sw_eff_it[n]:.2f} "
+        f"cross {sw_cross[n]} (orig {cross_tot[n]}) mem {sw_mem[n]:.1f}"
+    )

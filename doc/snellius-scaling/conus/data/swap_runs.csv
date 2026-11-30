@@ -1,0 +1,5 @@
+nproc,nodes,ranks_per_node,rankfile,job_id,outer,inner,run_s_rank0,elapsed,end,note
+16,2,8,hf_16_8.txt,29874632,314,8971,16139.236,4 Hours 33 Minutes 35 Seconds,2026/11/30 19:19:26,ngwm_043 moved rank 3->2 and ngwm_056 rank 2->3 in ngwm_016p.hpc
+32,4,8,hf_32_8.txt,29746489,322,8687,8155.259,2 Hours 17 Minutes 40 Seconds,2026/11/27 19:40:08,ngwm_043 moved rank 4->19 and ngwm_056 rank 19->4 in ngwm_032p.hpc
+64,8,8,hf_64_8.txt,29866894,319,8947,4267.344,1 Hours 12 Minutes 6 Seconds,2026/11/30 13:20:18,ngwm_043 moved rank 20->21 and ngwm_056 rank 21->20 in ngwm_064p.hpc
+128,16,8,hf_128_8.txt,29874633,323,9725,2260.455,38 Minutes 8.708 Seconds,2026/11/30 15:24:00,ngwm_043 moved rank 19->18 and ngwm_048 rank 18->19 in ngwm_128p.hpc
