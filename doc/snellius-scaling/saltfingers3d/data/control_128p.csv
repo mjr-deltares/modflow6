@@ -1,0 +1,3 @@
+set,build,date,job_id,nproc,run_s,init_s,update_s,solve1_s,solve1_n,lin1_s,form1_s,solve2_s,solve2_n,lin2_s,form2_s,budget_s,mpiwait_s,elapsed,inner1,inner2
+control_4f52a0c,4f52a0c,2026-11-30,29862348,128,499.165,17.125,479.824,405.879,49,341.681,64.093,36.968,40,14.868,22.027,20.972,7.190,"8 Minutes, 53.424 Seconds",10459,206
+control_2f7b8c4,2f7b8c4,2026-11-30,29862349,128,507.619,35.429,470.206,405.301,49,340.851,64.343,38.497,40,14.786,23.637,4.916,12.851,"8 Minutes, 43.356 Seconds",10459,206

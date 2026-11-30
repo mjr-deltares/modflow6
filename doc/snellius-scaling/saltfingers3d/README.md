@@ -260,20 +260,36 @@ of the rerun, which has no edge loop: they lie on a·cells at every N.
 - **It isn't in the timed MPI waits or the PTC calculation inside Formulate**, which
   are the same as in run_3. What's left in Formulate is the matrix fill and the
   assembly of the parallel PETSc matrix, which sends off-rank entries between nodes.
-- **Reading:** the machine's inter-node communication got slower between July and
-  November, for example after a change in the MPI/UCX stack or the network. The linear
-  solve uses small messages per iteration and isn't affected; setup and assembly are.
-  Not yet confirmed: see the open items.
+- **Confirmed by a control run: the slowdown is in the machine, not in the fix.** On
+  Nov 30 we ran 128p twice more, at the same time on different nodes: once with the
+  *old* study build `4f52a0c` and once with the fix
+  ([data/control_128p.csv](data/control_128p.csv), rank 0):
+
+  | 128p | July run_3 (`4f52a0c`) | Nov 28 rerun (fix) | Nov 30, `4f52a0c` | Nov 30, fix |
+  |---|---|---|---|---|
+  | Run | 451 s | 486 s | **499 s** | 508 s |
+  | flow linear solve | 344 s | 343 s | 342 s | 341 s |
+  | flow Formulate | 34.6 s | 72.4 s | **64.1 s** | 64.3 s |
+  | Initialize | 6.8 s | 15.8 s | 17.1 s | 35.4 s |
+  | transport solve | 28.2 s | 31.0 s | 37.0 s | 38.5 s |
+  | budgets (incl. edge loop) | 20.9 s | 4.9 s | 20.9 s | 4.9 s |
+
+  - The July build is now as slow as the fixed one: Formulate 64 s against 34.6 s in
+    July. The fix still removes the 16 s edge loop from the budget step.
+  - Linear solve and iteration counts (10,459 inner) are the same in all four runs.
+  - Initialize varies a lot between runs of the same build (15.8–35.4 s).
+  - Both jobs ran on different node sets, so this isn't a single bad group of nodes.
+- **Reading:** something on the machine changed between July and November that slows
+  down matrix assembly and setup when ranks span many nodes, for example in the
+  MPI/UCX stack or the network. The linear solve isn't affected.
 - **For the paper:** use the July sets with the correction for the scaling curves
   (confirmed by the rerun up to 4 nodes), and report the rerun as validation.
 
 ## Open items
 
-- Confirm the machine-state reading with a 128p run of the *old* module
-  (`MODFLOW/6.7.0-foss-2024a-4f52a0c`). If it is as slow as the rerun, the slowdown is
-  in the machine. Needs approval to submit.
-- If so, find which part of Formulate and Initialize is slow, for example with the
-  PETSc `-log_view` output or by timing the matrix assembly separately.
+- Find which part of Formulate and Initialize became slow on the machine, for example
+  with the PETSc `-log_view` output or by timing the matrix assembly separately, and
+  report it to SURF if it's on their side.
 - Fix `calc_max_conns` in `develop` too, together with the same pattern in
   `swf-dfw.f90`, so the paper can cite a released version without the defect.
 - Trace the memory overhead of about 78 KB per exchange edge.
