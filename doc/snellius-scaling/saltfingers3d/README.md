@@ -17,6 +17,13 @@ steps.
 
 - **Solver:** IMS with BiCGSTAB, run as PETSc 3.22.0 with block Jacobi and an IMS ILU0
   sub-preconditioner. `DVCLOSE` is 1e-11 and `RCLOSE` is 1e-12.
+  - This holds at every N, 1p included: all runs start as `mpirun -n N mf6 -p`, and
+    every listing reports "bjacobi" with "IMS ILU0". At 1p there is a single block, so
+    it is plain ILU0.
+  - The model folders contain a `.petscrc` that asks for PETSc's own ILU(2)
+    (`-use_petsc_pc -sub_pc_type ilu -sub_pc_factor_levels 2`). It has no effect: with
+    two solutions (flow and transport) MODFLOW reads PETSc options with the solution
+    name as prefix (`-SLN_1_use_petsc_pc`), so the unprefixed options are ignored.
 - **Partitioning:** laterally only. Every partition keeps all 240 layers and gets
   230,400 / N cells per layer.
 
