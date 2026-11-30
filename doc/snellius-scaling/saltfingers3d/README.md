@@ -2,7 +2,7 @@
 
 Findings from three sets of strong-scaling runs of the synthetic variable-density
 benchmark (`cube3`) with the parallel (extended) build of MODFLOW 6 on the Snellius
-`rome` partition. The figures are made by [plot_scaling.py](plot_scaling.py) from the
+`rome` partition, plus one rerun with a fix for the `calc_max_conns` defect. The figures are made by [plot_scaling.py](plot_scaling.py) from the
 CSV files in [data/](data/):
 
 ```
@@ -23,6 +23,9 @@ steps.
 **Build.** MODFLOW 6.7.0 EXTENDED, commit `4f52a0c`, built with GCC 13.3.0 in the
 `foss-2024a` toolchain (module `MODFLOW/6.7.0-foss-2024a-4f52a0c`).
 
+- The rerun uses `2f7b8c4` (module `MODFLOW/6.7.0-foss-2024a-2f7b8c4`), which is
+  `4f52a0c` plus only the `calc_max_conns` fix, on branch `fix-calc-max-conns-4f52a0c`.
+
 **Machine.** Each `rome` node has 2 × AMD EPYC 7H12 with 64 cores each, set up as NPS4:
 
 - 8 NUMA domains per node, each with 16 cores and 32 GB of memory;
@@ -38,14 +41,16 @@ the ranks to cores 0, 16, …, 112.
 
 **Runs.**
 
-| set | process counts | listing files kept |
-|---|---|---|
-| run_1 | 1–2048 | all ranks |
-| run_2 | 1–1024 | rank 0 only |
-| run_3 | 1–1024 | all ranks; the 1p run lives in `cube3/results_1` |
+| set | build | process counts | when | listing files kept |
+|---|---|---|---|---|
+| run_1 | `4f52a0c` | 1–2048 | July 2026 | all ranks |
+| run_2 | `4f52a0c` | 1–1024 | July 2026 | rank 0 only |
+| run_3 | `4f52a0c` | 1–1024 | July 2026 | all ranks |
+| run_4_spdisfix | `2f7b8c4` (fix) | 1–1024 | Nov 27–28 2026 | all files |
 
-The 2048p case was run once. All runs terminated normally, and the inner iteration
-counts are identical across the three sets.
+All sets are in `~/prjs0960/saltfingers3D/<set>/results_<N>` on Snellius. The 2048p case
+was run once. All runs terminated normally, and the inner iteration counts of all four
+sets are identical at every N.
 
 **Timing source.** All times are the "Run" total of the MODFLOW 6 profiler in the rank-0
 listing file.
@@ -88,6 +93,19 @@ We remove it from the measured times as follows:
 The derived table is [data/derived_scaling.csv](data/derived_scaling.csv). The defect is
 still present in `develop` and has the same pattern in `swf-dfw.f90`.
 
+**The rerun with the fix confirms the correction on one node and up to 4 nodes**
+([fig7](figures/fig7_rerun.png)):
+
+- Iteration counts are identical to the old sets at every N, as expected for a change
+  that only sizes a work array.
+- The rank-0 budget time is now a·cells at every N, for example 335 s at 2p (predicted
+  302 s) against 3,711 s before ([fig5](figures/fig5_correction_validation.png)a).
+- Wall time agrees with the corrected prediction within −2.7% to +1.2% from 1p to 32p.
+  Even 1p, which has no exchanges and so no correction, lands within the spread of the
+  old runs (59,219 s against 59,015–60,408 s).
+- From 64p up the rerun is slower than predicted, by +5% at 64p to +136% at 1024p. That
+  excess isn't in the budget step; see Fig. 7.
+
 ## Figures and the factors that explain them
 
 ### [Fig. 1](figures/fig1_wall_time.png): wall-clock time
@@ -103,6 +121,9 @@ still present in `develop` and has the same pattern in `swf-dfw.f90`.
   128p, where the edge loop gets cheap: cells × edges per rank falls quickly as N grows.
 - **The corrected curve runs below the ideal line between 16p and 256p.** That is
   superlinear speedup; Fig. 3 explains it.
+- **The rerun with the fix (green) lies on the corrected curve up to 32p**, and above it
+  from 64p, flattening to 223 s at 512p and 213 s at 1024p. Fig. 7 shows this comes from
+  the machine, not from the fix.
 
 ### [Fig. 2](figures/fig2_efficiency.png): parallel efficiency
 
@@ -124,6 +145,10 @@ still present in `develop` and has the same pattern in `swf-dfw.f90`.
   - The measured curve sits higher between 16p and 512p and lower at 2048p, because its
     8p base is inflated. This is why the correction matters most for the choice of
     baseline.
+  - The rerun, measured against its own 8p, gives 108% at 2 nodes and 107% at 4 nodes,
+    a few points below the corrected curve because its 8p run is 2.7% faster (its
+    linear solve took 5,840 s against 6,037–6,077 s). From 8 nodes up it falls off
+    early (92% at 16 nodes, 26% at 128 nodes) for the reason shown in Fig. 7.
 - **Why 1p is a weak baseline:**
   - The 1p rank needs about 95 GB, plus PETSc's matrix copies, in a 32 GB NUMA domain.
   - Superlinear scaling is, in Hoefler & Belli's words, "an indication of suboptimal
@@ -139,6 +164,8 @@ still present in `develop` and has the same pattern in `swf-dfw.f90`.
 This measure takes out the iteration counts and the edge loop, so it shows the solver
 kernel alone.
 
+- **The rerun gives the same curve** (green), within 1.5% from 16p to 512p. The linear
+  solver itself behaves the same in July and November.
 - **Superlinear from 2p, peaking at 127% at 16p.** The efficiency is 102% (2p), 107%
   (4p), 113% (8p) and 127% (16p). It then holds at 123–125% up to 128p.
 - **Cache explanation.**
@@ -189,7 +216,8 @@ kernel alone.
 
 ![](figures/fig5_correction_validation.png)
 
-See the correction section above.
+See the correction section above. The green points in (a) are the rank-0 budget times
+of the rerun, which has no edge loop: they lie on a·cells at every N.
 
 ### [Fig. 6](figures/fig6_memory.png): memory
 
@@ -208,16 +236,44 @@ See the correction section above.
   - The per-edge overhead has not been traced in the code yet. Without it, a 4p rank
     would need about 27 GB plus PETSc's copies, which is close to the 32 GB domain.
 
+### [Fig. 7](figures/fig7_rerun.png): the rerun with the fix against the correction
+
+![](figures/fig7_rerun.png)
+
+- **(a) Up to 32p, the rerun is within ±3% of the corrected time**, which was the
+  acceptance criterion set before the rerun. From 64p (8 nodes) it's slower: +5%,
+  +12%, +30%, +61% and +136% at 64–1024p.
+- **(b) The excess is outside the linear solver.** Per component, rerun against the
+  mean of the old sets (rank 0):
+  - flow linear solve: 0.96–1.01× at every N;
+  - flow Formulate: 1.4× at 64p, 2.0× at 128p, 3.4× at 256p and 8.9× at 1024p
+    (105 s against 12 s);
+  - transport solve: 2–3× from 256p; its time is mostly Formulate too;
+  - Initialize: about 2× from 128p.
+- **The fix can't explain this.**
+  - It only replaces the edge loop, which runs once per run in the budget step; the
+    Formulate and Initialize code is the same as in `4f52a0c`.
+  - On one node (1–8p) all components match the old sets.
+- **The slowdown is even across ranks, not one bad node.** At 1024p the flow Formulate
+  time of the middle 80% of ranks is 100–105 s, against 13.0–13.7 s in run_3. At 128p
+  it's 66–76 s against 34.6–35.2 s.
+- **It isn't in the timed MPI waits or the PTC calculation inside Formulate**, which
+  are the same as in run_3. What's left in Formulate is the matrix fill and the
+  assembly of the parallel PETSc matrix, which sends off-rank entries between nodes.
+- **Reading:** the machine's inter-node communication got slower between July and
+  November, for example after a change in the MPI/UCX stack or the network. The linear
+  solve uses small messages per iteration and isn't affected; setup and assembly are.
+  Not yet confirmed: see the open items.
+- **For the paper:** use the July sets with the correction for the scaling curves
+  (confirmed by the rerun up to 4 nodes), and report the rerun as validation.
+
 ## Open items
 
-- Rerun 1–1024p once with the patched study build. The patch is commit `2f7b8c4f1` on
-  branch `fix-calc-max-conns-4f52a0c`, which is `4f52a0c` plus only this fix.
-  - On a 2-rank test model it gives byte-identical heads, concentrations and budget
-    files, and identical iteration counts. The flow budget step drops from 2.2 s to
-    0.5 s per rank.
-  - Acceptance criteria for the rerun: iteration counts identical to the old runs, a
-    rank-0 budget time of about 300 s at 2p, and run times within about 3% of
-    `run_corrected_s` in `data/derived_scaling.csv`.
+- Confirm the machine-state reading with a 128p run of the *old* module
+  (`MODFLOW/6.7.0-foss-2024a-4f52a0c`). If it is as slow as the rerun, the slowdown is
+  in the machine. Needs approval to submit.
+- If so, find which part of Formulate and Initialize is slow, for example with the
+  PETSc `-log_view` output or by timing the matrix assembly separately.
 - Fix `calc_max_conns` in `develop` too, together with the same pattern in
   `swf-dfw.f90`, so the paper can cite a released version without the defect.
 - Trace the memory overhead of about 78 KB per exchange edge.

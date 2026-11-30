@@ -4,6 +4,8 @@ Reads the CSV files in ./data (extracted from the MODFLOW 6 profiler output and
 memory summaries of the rank-0 / per-rank listing files), fits the cost of the
 one-time edge-count loop in GwfNpfType%calc_max_conns, writes the corrected
 scaling table to ./data/derived_scaling.csv and the figures to ./figures.
+Sets run_1-run_3 use the study build (4f52a0c); set run_4_spdisfix is the single
+rerun with the calc_max_conns fix (2f7b8c4), compared against the correction.
 
 Run from anywhere:  pixi run python doc/snellius-scaling/saltfingers3d/plot_scaling.py
 """
@@ -33,6 +35,8 @@ L3_KB = 16 * 1024.0  # per 4-core CCX
 # reference palette (dataviz skill, light mode), fixed order
 C_MEAS = "#257de0"  # slot 1, blue
 C_CORR = "#f47230"  # slot 2, orange
+C_RERUN = "#00b894"  # slot 3, green
+RERUN = "run_4_spdisfix"
 STACK = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
 INK = "#191919"
 INK2 = "#666666"
@@ -98,7 +102,9 @@ def save(fig, name):
 
 
 # ---------------------------------------------------------------- load data
-timings = read_csv("timings_rank0.csv")
+timings_all = read_csv("timings_rank0.csv")
+timings = [r for r in timings_all if r["set"] != RERUN]
+rerun = {int(r["nproc"]): r for r in timings_all if r["set"] == RERUN}
 iters = read_csv("iterations.csv")
 budget = read_csv("budget_per_rank.csv")
 waits = {
@@ -176,6 +182,14 @@ eff1_c = {n: t1c / corr_mean[n] / n for n in NPROCS}
 effn_m = {n: t8 / run_mean[n] / nodes(n) for n in NPROCS if n >= 8}
 effn_c = {n: t8c / corr_mean[n] / nodes(n) for n in NPROCS if n >= 8}
 
+# rerun with the fix: measured directly, no correction
+NRR = sorted(rerun)
+rr = {n: float(rerun[n]["run_s"]) for n in NRR}
+rr_ratio = {n: rr[n] / corr_mean[n] for n in NRR}
+eff1_r = {n: rr[1] / rr[n] / n for n in NRR}
+effn_r = {n: rr[8] / rr[n] / nodes(n) for n in NRR if n >= 8}
+xr = np.array(NRR, float)
+
 with open(DATA / "derived_scaling.csv", "w", newline="") as f:
     w = csv.writer(f, lineterminator="\n")
     w.writerow(
@@ -192,6 +206,10 @@ with open(DATA / "derived_scaling.csv", "w", newline="") as f:
             "eff_vs_1p_corrected",
             "eff_per_node_vs_8p",
             "eff_per_node_vs_8p_corrected",
+            "rerun_s",
+            "rerun_vs_corrected",
+            "rerun_eff_vs_1p",
+            "rerun_eff_per_node_vs_8p",
         ]
     )
     for n in NPROCS:
@@ -209,6 +227,10 @@ with open(DATA / "derived_scaling.csv", "w", newline="") as f:
                 f"{eff1_c[n]:.3f}",
                 f"{effn_m[n]:.3f}" if n >= 8 else "",
                 f"{effn_c[n]:.3f}" if n >= 8 else "",
+                f"{rr[n]:.1f}" if n in rr else "",
+                f"{rr_ratio[n]:.3f}" if n in rr else "",
+                f"{eff1_r[n]:.3f}" if n in rr else "",
+                f"{effn_r[n]:.3f}" if n in effn_r else "",
             ]
         )
 
@@ -250,6 +272,16 @@ ax.plot(
     label="corrected (edge loop removed)",
     zorder=4,
 )
+ax.plot(
+    xr,
+    [rr[n] for n in NRR],
+    color=C_RERUN,
+    marker="D",
+    ms=4.5,
+    lw=1.6,
+    label="rerun with the fix (1 run)",
+    zorder=5,
+)
 ax.set_yscale("log")
 ax.set_ylabel("wall-clock time (s)")
 log2_axis(ax, NPROCS)
@@ -288,6 +320,7 @@ shade_single_node(axa, y=0.97, va="top")
 axa.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
 axa.plot(x, [eff1_m[n] for n in NPROCS], color=C_MEAS, marker="o", label="measured")
 axa.plot(x, [eff1_c[n] for n in NPROCS], color=C_CORR, marker="s", label="corrected")
+axa.plot(xr, [eff1_r[n] for n in NRR], color=C_RERUN, marker="D", ms=4.5, label="rerun")
 axa.set_title("(a) Efficiency relative to 1 process")
 axa.set_ylabel("parallel efficiency")
 log2_axis(axa, NPROCS, rotate=True)
@@ -297,6 +330,11 @@ xn = [n for n in NPROCS if n >= 8]
 axb.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
 axb.plot(xn, [effn_m[n] for n in xn], color=C_MEAS, marker="o", label="measured")
 axb.plot(xn, [effn_c[n] for n in xn], color=C_CORR, marker="s", label="corrected")
+xnr = [n for n in NRR if n >= 8]
+axb.plot(
+    xnr, [effn_r[n] for n in xnr], color=C_RERUN, marker="D", ms=4.5, label="rerun"
+)
+axb.legend(loc="lower left")
 axb.set_title("(b) Efficiency per node relative to 1 node (8p)")
 log2_axis(axb, xn, rotate=True)
 axb.set_xlabel("MPI processes (nodes = processes / 8)")
@@ -316,7 +354,18 @@ fig, (axa, axb) = plt.subplots(
 )
 shade_single_node(axa)
 axa.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
-axa.plot(x, [eff_it[n] for n in NPROCS], color=C_MEAS, marker="o")
+axa.plot(x, [eff_it[n] for n in NPROCS], color=C_MEAS, marker="o", label="run_1-3")
+t_it_r = {n: float(rerun[n]["lin1_s"]) / inner[n] for n in NRR}
+axa.plot(
+    xr,
+    [t_it_r[1] / t_it_r[n] / n for n in NRR],
+    color=C_RERUN,
+    marker="D",
+    ms=4.5,
+    lw=1.4,
+    label="rerun",
+)
+axa.legend(loc="lower center")
 axa.yaxis.set_major_formatter(mpl.ticker.PercentFormatter(1.0, decimals=0))
 axa.set_ylim(0.8, 1.35)
 axa.set_ylabel("efficiency per\ninner iteration")
@@ -399,13 +448,30 @@ axa.plot(lim, lim, color=INK2, lw=1, ls=(0, (4, 3)))
 axa.scatter(
     bud_pred, bud, s=16, color=C_MEAS, edgecolor="white", linewidth=0.6, zorder=3
 )
+# rerun: the loop is gone, so rank-0 budget time should be a * cells
+rb_pred = np.array([a_fit * NCPL_TOTAL * 240 / n for n in NRR if n > 1])
+rb_meas = np.array([float(rerun[n]["budget_s"]) for n in NRR if n > 1])
+axa.scatter(
+    rb_pred,
+    rb_meas,
+    s=22,
+    marker="D",
+    color=C_RERUN,
+    edgecolor="white",
+    linewidth=0.6,
+    zorder=4,
+    label="rerun with the fix (rank 0): a·cells",
+)
+axa.legend(loc="lower right", fontsize=8)
+lim = [min(lim[0], rb_meas.min() * 0.8), lim[1]]
+axa.plot(lim, lim, color=INK2, lw=1, ls=(0, (4, 3)))
 axa.set_xscale("log")
 axa.set_yscale("log")
 axa.set_xlim(lim)
 axa.set_ylim(lim)
 axa.set_xlabel("model: a·cells + c·cells·edges (s)")
 axa.set_ylabel("measured budget time per rank (s)")
-axa.set_title("(a) Budget time, all ranks 2-64p")
+axa.set_title("(a) Budget time per rank")
 axa.text(
     0.04,
     0.96,
@@ -474,6 +540,45 @@ axb.set_title("(b) Total memory, all ranks")
 log2_axis(axb, NPROCS, rotate=True)
 save(fig, "fig6_memory")
 
+# ------------------------------- fig 7: rerun with the fix vs. the correction
+comp = (
+    ("lin1_s", "flow linear solve", STACK[0], "o"),
+    ("form1_s", "flow formulate", STACK[1], "s"),
+    ("solve2_s", "transport solve", STACK[2], "^"),
+    ("init_s", "initialize", STACK[3], "v"),
+)
+fig, (axa, axb) = plt.subplots(1, 2, figsize=(10.0, 3.9))
+for ax_ in (axa, axb):
+    shade_single_node(ax_, label=ax_ is axa, y=0.97, va="top")
+    ax_.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
+axa.axhspan(0.97, 1.03, color=C_CORR, alpha=0.12, lw=0)
+axa.plot(xr, [rr_ratio[n] for n in NRR], color=C_RERUN, marker="D", ms=5)
+for n in NRR:
+    if n >= 64:
+        axa.annotate(
+            f"{100 * (rr_ratio[n] - 1):+.0f}%",
+            (n, rr_ratio[n]),
+            textcoords="offset points",
+            xytext=(-4, 7),
+            ha="right",
+            fontsize=8,
+            color=INK,
+        )
+axa.set_ylim(0.8, 2.6)
+axa.set_ylabel("rerun / corrected run_1-3")
+axa.set_title("(a) Rerun wall time vs. the correction (band: ±3%)")
+log2_axis(axa, NRR, rotate=True)
+for key, lab, col, mk in comp:
+    ratio = [float(rerun[n][key]) / mean(n, key) for n in NRR]
+    axb.plot(xr, ratio, color=col, marker=mk, lw=1.6, label=lab)
+axb.set_yscale("log", base=2)
+axb.yaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda v, _: f"{v:g}x"))
+axb.set_ylabel("rerun / mean of run_1-3")
+axb.set_title("(b) Per component (rank 0)")
+log2_axis(axb, NRR, rotate=True)
+axb.legend(loc="upper left", fontsize=8, bbox_to_anchor=(0.16, 1.0))
+save(fig, "fig7_rerun")
+
 print(
     f"edge-loop fit: a = {a_fit * 1e6:.2f} us/cell (20 steps), "
     f"c = {c_fit * 1e9:.3f} ns/(cell x edge), R2 = {r2_budget:.5f}"
@@ -489,4 +594,5 @@ for n in NPROCS:
         f"corr {corr_mean[n]:9.1f}  "
         f"E1 {eff1_m[n]:.2f}/{eff1_c[n]:.2f}"
         + (f"  Enode {effn_m[n]:.2f}/{effn_c[n]:.2f}" if n >= 8 else "")
+        + (f"  rerun {rr[n]:9.1f} ({100 * (rr_ratio[n] - 1):+.1f}%)" if n in rr else "")
     )
