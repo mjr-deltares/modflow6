@@ -49,6 +49,7 @@ module Xt3dModule
     real(DP), dimension(:), pointer, contiguous :: angle2 => null() !< k ellipse rotation up from xy plane around y axis (pitch)
     real(DP), dimension(:), pointer, contiguous :: angle3 => null() !< k tensor rotation around x axis (roll)
     logical, pointer :: ldispersion => null() !< flag to indicate dispersion
+    logical, pointer :: lfullsat => null() !< flag to use the full cell thickness, regardless of saturation
 
   contains
 
@@ -1024,6 +1025,7 @@ contains
     call mem_deallocate(this%lamatsaved)
     call mem_deallocate(this%nbrmax)
     call mem_deallocate(this%ldispersion)
+    call mem_deallocate(this%lfullsat)
   end subroutine xt3d_da
 
   !> @brief Allocate scalar pointer variables
@@ -1045,6 +1047,7 @@ contains
     call mem_allocate(this%vcthresh, 'VCTHRESH', this%memoryPath)
     call mem_allocate(this%lamatsaved, 'LAMATSAVED', this%memoryPath)
     call mem_allocate(this%ldispersion, 'LDISPERSION', this%memoryPath)
+    call mem_allocate(this%lfullsat, 'LFULLSAT', this%memoryPath)
     !
     ! -- Initialize value
     this%ixt3d = 0
@@ -1057,6 +1060,7 @@ contains
     this%vcthresh = 1.d-10
     this%lamatsaved = .false.
     this%ldispersion = .false.
+    this%lfullsat = .false.
   end subroutine allocate_scalars
 
   !> @brief Allocate xt3d arrays
@@ -1261,8 +1265,12 @@ contains
       jjs = this%dis%con%jas(ii)
       if (this%ibound(jj) .ne. 0) then
         inbr(il) = jj
-        satn = this%sat(n)
-        satjj = this%sat(jj)
+        satn = DONE
+        satjj = DONE
+        if (.not. this%lfullsat) then
+          satn = this%sat(n)
+          satjj = this%sat(jj)
+        end if
         !
         ! -- DISV and DIS
         ihcnjj = this%dis%con%ihc(jjs)
@@ -1394,7 +1402,7 @@ contains
       botm = this%dis%bot(m)
       thksatn = topn - botn
       thksatm = topm - botm
-      if (.not. lsat) then
+      if (.not. (lsat .or. this%lfullsat)) then
         thksatn = this%sat(n) * thksatn
         thksatm = this%sat(m) * thksatm
       end if
