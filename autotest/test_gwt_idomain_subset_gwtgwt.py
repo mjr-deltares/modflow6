@@ -16,6 +16,9 @@ Cases:
                 both the exchange and the transport boundary.  The solutions
                 match away from the transport boundary and differ only in a thin
                 boundary layer, where the dispersive flux is not simulated.
+  - gwtgwtvar : as gwtgwttvd, with a concentration step at the exchange and a flow rate
+                that changes between stress periods, so the solutions near the
+                exchange match only if it uses the flows of the current step.
 """
 
 import os
@@ -25,13 +28,19 @@ import numpy as np
 import pytest
 from framework import TestFramework
 
-cases = ["gwtgwtexg", "gwtgwtifm", "gwtgwttvd"]
-ifmodel = [False, True, True]
+cases = ["gwtgwtexg", "gwtgwtifm", "gwtgwttvd", "gwtgwtvar"]
+ifmodel = [False, True, True, True]
 
 # TVD advection and XT3D dispersion widen the stencil at the interface and at
 # the truncation boundary
-scheme = ["upstream", "upstream", "tvd"]
-idisp = [False, False, True]
+scheme = ["upstream", "upstream", "tvd", "tvd"]
+idisp = [False, False, True, True]
+
+# concentration step at the exchange and a flow rate that changes in time
+varflow = [False, False, False, True]
+varperiods = [(0.2, 4, 1.0), (0.2, 4, 1.0)]
+varrate = [1.0, 3.0]
+nclear = 10  # number of columns compared on either side of the exchange
 alh, ath1 = 1.0, 0.1
 
 nlay, nrow, ncol = 1, 2, 50
@@ -77,7 +86,7 @@ def add_dis(model, dis, xorigin):
     )
 
 
-def build_flow_model(sim, name, xorigin, upgradient):
+def build_flow_model(sim, name, xorigin, upgradient, idx):
     gwf = flopy.mf6.ModflowGwf(
         sim, modelname=name, save_flows=True, model_nam_file=f"{name}.nam"
     )
@@ -89,7 +98,10 @@ def build_flow_model(sim, name, xorigin, upgradient):
     if upgradient:
         flopy.mf6.ModflowGwfwel(
             gwf,
-            stress_period_data={0: [[(0, i, 0), 1.0, 1.0] for i in range(nrow)]},
+            stress_period_data={
+                kper: [[(0, i, 0), rate, 1.0] for i in range(nrow)]
+                for kper, rate in enumerate(varrate if varflow[idx] else [1.0])
+            },
             auxiliary="CONCENTRATION",
             pname="WEL-1",
         )
@@ -125,7 +137,7 @@ def build_transport_model(sim, name, xorigin, idomain, upgradient, idx):
         xorigin=xorigin,
         idomain=idomain,
     )
-    flopy.mf6.ModflowGwtic(gwt, strt=0.0)
+    flopy.mf6.ModflowGwtic(gwt, strt=1.0 if varflow[idx] and upgradient else 0.0)
     flopy.mf6.ModflowGwtadv(gwt, scheme=scheme[idx])
     if idisp[idx]:
         flopy.mf6.ModflowGwtdsp(gwt, xt3d_off=False, alh=alh, ath1=ath1)
@@ -196,13 +208,12 @@ def build_models(idx, test):
     sim = flopy.mf6.MFSimulation(
         sim_name=name, version="mf6", exe_name="mf6", sim_ws=test.workspace
     )
-    flopy.mf6.ModflowTdis(
-        sim, time_units="DAYS", nper=1, perioddata=[(perlen, nstp, 1.0)]
-    )
+    periods = varperiods if varflow[idx] else [(perlen, nstp, 1.0)]
+    flopy.mf6.ModflowTdis(sim, time_units="DAYS", nper=len(periods), perioddata=periods)
 
     gwfnames = ["gwfa", "gwfb"]
-    build_flow_model(sim, gwfnames[0], 0.0, True)
-    build_flow_model(sim, gwfnames[1], ncol * delr, False)
+    build_flow_model(sim, gwfnames[0], 0.0, True, idx)
+    build_flow_model(sim, gwfnames[1], ncol * delr, False, idx)
     flopy.mf6.ModflowGwfgwf(
         sim,
         exgtype="GWF6-GWF6",
@@ -239,12 +250,27 @@ def build_models(idx, test):
 def concentration(test, name):
     fpth = os.path.join(test.workspace, f"{name}.ucn")
     cobj = flopy.utils.HeadFile(fpth, precision="double", text="CONCENTRATION")
-    return cobj.get_data()
+    return cobj.get_alldata()
 
 
 def check_output(idx, test):
     ca_sub, cb_sub = concentration(test, "suba"), concentration(test, "subb")
     ca_full, cb_full = concentration(test, "fulla"), concentration(test, "fullb")
+
+    if varflow[idx]:
+        # every time step must match on both sides of the exchange
+        assert np.allclose(ca_sub[..., -nclear:], ca_full[..., -nclear:], atol=1e-6), (
+            "upgradient concentrations differ near the exchange"
+        )
+        assert np.allclose(cb_sub[..., :nclear], cb_full[..., :nclear], atol=1e-6), (
+            "downgradient concentrations differ near the exchange"
+        )
+        return
+
+    # the remaining checks use the last time step
+    ca_sub, cb_sub, ca_full, cb_full = (
+        c[-1] for c in (ca_sub, cb_sub, ca_full, cb_full)
+    )
 
     # the upgradient model is unaffected by the reduced downgradient domain
     assert np.allclose(ca_sub, ca_full, atol=1e-8), (

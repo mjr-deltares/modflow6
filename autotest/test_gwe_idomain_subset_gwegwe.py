@@ -18,6 +18,9 @@ Cases:
                 both the exchange and the transport boundary.  The solutions
                 match away from the transport boundary and differ only in a
                 boundary layer, where the conductive flux is not simulated.
+  - gwegwevar : as gwegwetvd, with a temperature step at the exchange and a flow rate
+                that changes between stress periods, so the solutions near the
+                exchange match only if it uses the flows of the current step.
 """
 
 import os
@@ -27,14 +30,21 @@ import numpy as np
 import pytest
 from framework import TestFramework
 
-cases = ["gwegweexg", "gwegweifm", "gwegwetvd"]
-ifmodel = [False, True, True]
+cases = ["gwegweexg", "gwegweifm", "gwegwetvd", "gwegwevar"]
+ifmodel = [False, True, True, True]
 
 # TVD advection and XT3D conduction widen the stencil at the interface and at
 # the truncation boundary
-scheme = ["upstream", "upstream", "tvd"]
-icond = [False, False, True]
+scheme = ["upstream", "upstream", "tvd", "tvd"]
+icond = [False, False, True, True]
+
+# temperature step at the exchange and a flow rate that changes in time
+varflow = [False, False, False, True]
+varperiods = [(0.2, 4, 1.0), (0.2, 4, 1.0)]
+varrate = [1.0, 3.0]
+nclear = 10  # number of columns compared on either side of the exchange
 ktw, kts = 0.56, 2.5
+alh, ath1 = 1.0, 0.1
 
 nlay, nrow, ncol = 1, 2, 50
 delr, delc = 1.0, 1.0
@@ -84,7 +94,7 @@ def add_dis(model, dis, xorigin):
     )
 
 
-def build_flow_model(sim, name, xorigin, upgradient):
+def build_flow_model(sim, name, xorigin, upgradient, idx):
     gwf = flopy.mf6.ModflowGwf(
         sim, modelname=name, save_flows=True, model_nam_file=f"{name}.nam"
     )
@@ -96,7 +106,10 @@ def build_flow_model(sim, name, xorigin, upgradient):
     if upgradient:
         flopy.mf6.ModflowGwfwel(
             gwf,
-            stress_period_data={0: [[(0, i, 0), 1.0, 1.0] for i in range(nrow)]},
+            stress_period_data={
+                kper: [[(0, i, 0), rate, 1.0] for i in range(nrow)]
+                for kper, rate in enumerate(varrate if varflow[idx] else [1.0])
+            },
             auxiliary="TEMPERATURE",
             pname="WEL-1",
         )
@@ -132,10 +145,11 @@ def build_transport_model(sim, name, xorigin, idomain, upgradient, idx):
         xorigin=xorigin,
         idomain=idomain,
     )
-    flopy.mf6.ModflowGweic(gwe, strt=0.0)
+    flopy.mf6.ModflowGweic(gwe, strt=1.0 if varflow[idx] and upgradient else 0.0)
     flopy.mf6.ModflowGweadv(gwe, scheme=scheme[idx])
     if icond[idx]:
-        flopy.mf6.ModflowGwecnd(gwe, xt3d_off=False, ktw=ktw, kts=kts)
+        disp = {"alh": alh, "ath1": ath1} if varflow[idx] else {}
+        flopy.mf6.ModflowGwecnd(gwe, xt3d_off=False, ktw=ktw, kts=kts, **disp)
     flopy.mf6.ModflowGweest(
         gwe,
         porosity=porosity,
@@ -210,13 +224,12 @@ def build_models(idx, test):
     sim = flopy.mf6.MFSimulation(
         sim_name=name, version="mf6", exe_name="mf6", sim_ws=test.workspace
     )
-    flopy.mf6.ModflowTdis(
-        sim, time_units="DAYS", nper=1, perioddata=[(perlen, nstp, 1.0)]
-    )
+    periods = varperiods if varflow[idx] else [(perlen, nstp, 1.0)]
+    flopy.mf6.ModflowTdis(sim, time_units="DAYS", nper=len(periods), perioddata=periods)
 
     gwfnames = ["gwfa", "gwfb"]
-    build_flow_model(sim, gwfnames[0], 0.0, True)
-    build_flow_model(sim, gwfnames[1], ncol * delr, False)
+    build_flow_model(sim, gwfnames[0], 0.0, True, idx)
+    build_flow_model(sim, gwfnames[1], ncol * delr, False, idx)
     flopy.mf6.ModflowGwfgwf(
         sim,
         exgtype="GWF6-GWF6",
@@ -253,12 +266,27 @@ def build_models(idx, test):
 def temperature(test, name):
     fpth = os.path.join(test.workspace, f"{name}.ucn")
     tobj = flopy.utils.HeadFile(fpth, precision="double", text="TEMPERATURE")
-    return tobj.get_data()
+    return tobj.get_alldata()
 
 
 def check_output(idx, test):
     ca_sub, cb_sub = temperature(test, "suba"), temperature(test, "subb")
     ca_full, cb_full = temperature(test, "fulla"), temperature(test, "fullb")
+
+    if varflow[idx]:
+        # every time step must match on both sides of the exchange
+        assert np.allclose(ca_sub[..., -nclear:], ca_full[..., -nclear:], atol=1e-6), (
+            "upgradient temperatures differ near the exchange"
+        )
+        assert np.allclose(cb_sub[..., :nclear], cb_full[..., :nclear], atol=1e-6), (
+            "downgradient temperatures differ near the exchange"
+        )
+        return
+
+    # the remaining checks use the last time step
+    ca_sub, cb_sub, ca_full, cb_full = (
+        c[-1] for c in (ca_sub, cb_sub, ca_full, cb_full)
+    )
 
     # the upgradient model is unaffected by the reduced downgradient domain
     assert np.allclose(ca_sub, ca_full, atol=1e-8), (
