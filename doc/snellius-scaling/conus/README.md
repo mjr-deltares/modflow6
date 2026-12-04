@@ -116,9 +116,8 @@ why the 16p rerun comes out above 100%.
 
 - **The linear solver scales almost ideally.** Measured as time per inner iteration,
   efficiency stays at 98–105% from 2 to 32 nodes.
-  - No superlinear effect, unlike saltfingers3D. The model has a single layer, so there
-    is no vertical-neighbour reuse distance that shrinks into cache as N grows (see
-    saltfingers3D, Fig. 3).
+  - No superlinear effect, unlike saltfingers3D, where the solver is slower per cell at 8p
+    and below (see saltfingers3D, Fig. 3).
 - **Wall-clock efficiency (81%, 90%, 89%, 69%) almost exactly follows the change in
   inner iterations.** Efficiency per inner iteration × (inner iterations at 16p / inner
   iterations at N) gives 79%, 90%, 87% and 67%, against 81%, 90%, 89% and 69% measured.

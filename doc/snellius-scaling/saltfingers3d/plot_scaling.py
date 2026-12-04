@@ -33,8 +33,6 @@ RANKS_PER_NODE = 8
 NCPL_TOTAL = 230_400  # cells per layer, undivided model
 NUMA_DOMAIN_GB = 32.0  # rome node: NPS4, 8 domains x 32 GB
 NODE_GB = 256.0
-L2_KB = 512.0  # per core, AMD EPYC 7H12
-L3_KB = 16 * 1024.0  # per 4-core CCX
 
 # reference palette (dataviz skill, light mode), fixed order
 C_SWEEP = "#257de0"  # slot 1, blue: the paper sweep
@@ -332,11 +330,8 @@ save(fig, "fig2_efficiency")
 inner = {n: inner_all["run_1", n] for n in NPROCS}
 t_it = {n: mean(n, "lin1_s") / inner[n] for n in NPROCS}
 eff_it = {n: t_it[1] / t_it[n] / n for n in NPROCS}
-reuse_kb = {n: 2 * (NCPL_TOTAL / n) * 8 / 1024 for n in NPROCS}
 
-fig, (axa, axb) = plt.subplots(
-    2, 1, figsize=(6.2, 5.6), sharex=True, gridspec_kw={"height_ratios": [3, 2]}
-)
+fig, axa = plt.subplots(figsize=(6.2, 3.8))
 shade_single_node(axa)
 axa.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
 axa.plot(
@@ -357,7 +352,7 @@ axa.legend(loc="lower center")
 axa.yaxis.set_major_formatter(mpl.ticker.PercentFormatter(1.0, decimals=0))
 axa.set_ylim(0.8, 1.45)
 axa.set_ylabel("efficiency per\ninner iteration")
-axa.set_title("(a) Flow linear solve: time per inner iteration vs 1 process")
+axa.set_title("Flow linear solve: time per inner iteration vs 1 process")
 for n, off in ((1, (0, -15)), (16, (0, 8)), (1024, (14, 10))):
     lab = f"{t_it_s[n]:.2f} s" if t_it_s[n] >= 1 else f"{1000 * t_it_s[n]:.3g} ms"
     axa.annotate(
@@ -370,16 +365,7 @@ for n, off in ((1, (0, -15)), (16, (0, 8)), (1024, (14, 10))):
         color=INK,
     )
 
-shade_single_node(axb, label=False)
-axb.plot(x, [reuse_kb[n] for n in NPROCS], color=INK2, marker="o")
-axb.set_ylim(1, 1e5)
-for val, lab in ((L2_KB, "L2 per core (512 KB)"), (L3_KB, "L3 per CCX (16 MB)")):
-    axb.axhline(val, color=INK2, lw=1, ls=(0, (2, 2)))
-    axb.text(1500, val * 1.15, lab, color=INK2, fontsize=8, ha="right", va="bottom")
-axb.set_yscale("log")
-axb.set_ylabel("2 x cells per layer\nx 8 B (KB)")
-axb.set_title("(b) Reuse distance of vertical neighbours in memory")
-log2_axis(axb, NPROCS)
+log2_axis(axa, NPROCS)
 save(fig, "fig3_per_iteration")
 
 # -------------------------------------------- fig 4: time breakdown (rank 0)

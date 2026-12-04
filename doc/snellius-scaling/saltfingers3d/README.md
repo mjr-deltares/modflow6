@@ -108,8 +108,11 @@ spends blocked in file access.
 - **(b) is the baseline proposed for the paper: efficiency per node relative to one full
   node (8p).** It stays above 100% up to 32 nodes, and is 96% at 64 nodes and 74% at 128
   nodes.
+- **The 8p run is slowed by memory overflow (Fig. 3)**, by roughly 10%. The efficiencies
+  per node are therefore too high by about the same factor.
 - **(a) Relative to 1p, the speedup is more than ideal up to 512p.** At 8p it is 8.7×.
-  This comes from the linear solver (Fig. 3). In July the edge loop hid it.
+  This comes from the linear solver, which is slower per cell at low rank counts (Fig. 3).
+  In July the edge loop hid it.
 - **Why 1p is a weak baseline:**
   - The 1p rank needs about 93 GB, plus PETSc's matrix copies, in a 32 GB NUMA domain.
   - Superlinear scaling is, in Hoefler & Belli's words, "an indication of suboptimal
@@ -126,15 +129,32 @@ This takes out the iteration counts and shows the solver kernel alone.
 
 - **Superlinear from 2p, peaking at 133% at 16p.** It stays at 128–130% up to 128p and
   falls to 106% at 1024p. July shows the same shape.
-- **Cache explanation.**
-  - Cells are numbered layer by layer, so a cell's vertical neighbour is one layer of
-    cells away in memory. Each solution value is used again about two layers later.
-  - That reuse distance is 2 × cells per layer × 8 B. It shrinks from 3.6 MB at 1p to
-    225 KB at 16p, and drops below the 512 KB L2 cache around 8p–16p, which is where the
-    efficiency jumps.
-  - From 8p to 16p the time per iteration drops by 2.3×. Both cases have 8 ranks per node
-    and one rank per NUMA domain, so only the size of each partition changed.
-  - This fits all the data but hasn't been measured with hardware counters.
+- **The 8p run is slowed by memory overflow.** Its largest rank (rank 4) needs 33 GiB, more
+  than its 32 GB NUMA domain holds, and 4.2 GiB of that sits in the domain of rank 5. In the
+  first time step, both ranks are slower than the rest in the vector updates (1.4 against
+  1.0 ns per cell), although all of rank 5's own memory is local. The likely cause is that
+  the two ranks share one domain's memory bandwidth. All other ranks wait for rank 4 in every
+  iteration. Those other ranks run at the same speed per cell as at 16p.
+- **The cause of the slower 1p–4p runs is not known.** Their memory overflows too, but a
+  control run shows that distance alone isn't the reason. Time per cell and call, at most 50
+  iterations:
+
+  | ranks | memory outside own domain | matrix–vector product | vector update | ILU0 solve |
+  |---|---:|---:|---:|---:|
+  | 1 | 76% | 11.1 ns | 1.5 ns | 13.4 ns |
+  | 2 | 58–59% | 9.9–10.2 ns | 1.2 ns | 12.5 ns |
+  | 4 | 31–40% | 8.6–9.0 ns | 1.0–1.2 ns | 12.1–12.4 ns |
+  | 16, memory local | 0% | 7.8 ns | 0.97 ns | 11.5 ns |
+  | 16, memory in neighbouring domain | 100% | 7.8 ns | 1.00 ns | 11.5 ns |
+
+  - Placing all memory in the neighbouring domain changes the solver time by under 1%.
+  - The kernel's automatic NUMA balancing is one candidate: it moves memory between domains,
+    but not memory that is explicitly bound, as in the control. Memory in domains further away
+    is another. Neither has been tested.
+- **Cache effects are small.** A simulation of the solver's memory accesses on this grid
+  gives 7% less memory traffic per cell at 2p than at 1p, and no change from 2p to 16p.
+- The data are in `run_12_numa`, `run_13_petsclog`, `run_14_place` and `run_15_membind` on
+  Snellius.
 - **The decline above 128p** comes from fixed costs per iteration (halo exchange, the
   global reductions in BiCGSTAB, imbalance), which weigh more as each rank's share shrinks.
 
@@ -156,8 +176,8 @@ The figure shows the July runs. The December sweep uses 1–2% less.
 - **(a) Memory per rank against the NUMA domain.**
   - Memory from the MODFLOW memory manager is 95 GB at 1p, 59 GB per rank at 2p and
     36–41 GB at 4p, all above the 32 GB domain.
-  - At 8p it is 18–29 GB, which fits. PETSc's matrix and ILU copies come on top and are
-    not counted here.
+  - At 8p it is 18–29 GB. With PETSc's matrix and ILU copies, which are not counted here,
+    the largest rank no longer fits (Fig. 3).
 - **(b) Total memory grows from 95 GB (1p) to 269 GB (2048p).**
   - A fit over the 2–64p ranks gives about 1.9 KB per cell plus about 78 KB per exchange
     edge (R² = 0.987).
@@ -221,8 +241,8 @@ This is why the December sweep runs from node memory with output off.
 - 2048p was run only in July, where it took 377 s because initialization and assembly broke
   down. It has not been rerun with the fixes.
 - `swf-dfw.f90` in `develop` still has the same slow edge loop.
-- Trace the memory overhead of about 78 KB per exchange edge.
-- Optional: hardware cache counters to confirm the L2 explanation in Fig. 3.
+- Trace the memory overhead of about 78 KB per exchange edge. It makes the largest rank at
+  8p overflow its NUMA domain.
 
 ## References
 
