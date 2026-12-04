@@ -1,16 +1,20 @@
 """Scaling figures for the saltfingers3D benchmark on Snellius (rome partition).
 
-Reads the CSV files in ./data (extracted from the MODFLOW 6 profiler output and
-memory summaries of the rank-0 / per-rank listing files), fits the cost of the
-one-time edge-count loop in GwfNpfType%calc_max_conns, writes the corrected
-scaling table to ./data/derived_scaling.csv and the figures to ./figures.
-Sets run_1-run_3 use the study build (4f52a0c); set run_4_spdisfix is the single
-rerun with the calc_max_conns fix (2f7b8c4), compared against the correction.
+Reads the CSV files in ./data (extracted from the MODFLOW 6 listing files), writes the
+scaling table to ./data/derived_scaling.csv and the figures to ./figures. Wall times are
+the "Elapsed run time" of the rank-0 listing; the profiler sections measure CPU time.
+
+  run_11_shm       the sweep for the paper: develop with both fixes, run from
+                   node memory
+  run_1 - run_3    July 2026, build 4f52a0c; corrected for the calc_max_conns edge
+                   loop, whose cost is fitted below
+  run_4_spdisfix   November 2026, 4f52a0c plus only the calc_max_conns fix (2f7b8c4)
 
 Run from anywhere:  pixi run python doc/snellius-scaling/saltfingers3d/plot_scaling.py
 """
 
 import csv
+import re
 import statistics as st
 from collections import defaultdict
 from pathlib import Path
@@ -33,9 +37,10 @@ L2_KB = 512.0  # per core, AMD EPYC 7H12
 L3_KB = 16 * 1024.0  # per 4-core CCX
 
 # reference palette (dataviz skill, light mode), fixed order
-C_MEAS = "#257de0"  # slot 1, blue
-C_CORR = "#f47230"  # slot 2, orange
-C_RERUN = "#00b894"  # slot 3, green
+C_SWEEP = "#257de0"  # slot 1, blue: the paper sweep
+C_JULY = "#f47230"  # slot 2, orange: July sets
+C_RERUN = "#00b894"  # slot 3, green: November rerun
+SWEEP = "run_11_shm"
 RERUN = "run_4_spdisfix"
 STACK = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
 INK = "#191919"
@@ -71,6 +76,13 @@ def read_csv(name):
         return list(csv.DictReader(f))
 
 
+def elapsed(r):
+    """Wall time in seconds from the listing's "Elapsed run time"."""
+    unit = {"Days": 86400, "Hours": 3600, "Minutes": 60, "Seconds": 1}
+    parts = re.findall(r"([\d.]+) (Days|Hours|Minutes|Seconds)", r["elapsed"])
+    return sum(float(v) * unit[u] for v, u in parts)
+
+
 def log2_axis(ax, nprocs, rotate=False):
     ax.set_xscale("log", base=2)
     ax.xaxis.set_major_locator(FixedLocator(nprocs))
@@ -103,7 +115,8 @@ def save(fig, name):
 
 # ---------------------------------------------------------------- load data
 timings_all = read_csv("timings_rank0.csv")
-timings = [r for r in timings_all if r["set"] != RERUN]
+timings = [r for r in timings_all if r["set"] not in (RERUN, SWEEP)]
+sweep = {int(r["nproc"]): r for r in timings_all if r["set"] == SWEEP}
 rerun = {int(r["nproc"]): r for r in timings_all if r["set"] == RERUN}
 iters = read_csv("iterations.csv")
 budget = read_csv("budget_per_rank.csv")
@@ -127,7 +140,7 @@ def mean(n, key):
     return st.mean(float(r[key]) for r in by_n[n])
 
 
-run = {n: [float(r["run_s"]) for r in by_n[n]] for n in NPROCS}
+run = {n: [elapsed(r) for r in by_n[n]] for n in NPROCS}
 run_mean = {n: st.mean(v) for n, v in run.items()}
 
 # ------------------------------------------- fit the calc_max_conns edge loop
@@ -169,7 +182,6 @@ r2_mem = (
 loop = {n: c_fit * loopmax[n] for n in NPROCS}  # wall-time cost (slowest rank)
 corr_mean = {n: run_mean[n] - loop[n] for n in NPROCS}
 
-t1, t8 = run_mean[1], run_mean[8]
 t1c, t8c = corr_mean[1], corr_mean[8]
 
 
@@ -177,174 +189,147 @@ def nodes(n):
     return max(1, n // RANKS_PER_NODE)
 
 
-eff1_m = {n: t1 / run_mean[n] / n for n in NPROCS}
 eff1_c = {n: t1c / corr_mean[n] / n for n in NPROCS}
-effn_m = {n: t8 / run_mean[n] / nodes(n) for n in NPROCS if n >= 8}
 effn_c = {n: t8c / corr_mean[n] / nodes(n) for n in NPROCS if n >= 8}
+
+# the paper sweep: one run per N, no correction needed
+NSW = sorted(sweep)
+sw = {n: elapsed(sweep[n]) for n in NSW}
+eff1_s = {n: sw[1] / sw[n] / n for n in NSW}
+effn_s = {n: sw[8] / sw[n] / nodes(n) for n in NSW if n >= 8}
+xs = np.array(NSW, float)
 
 # rerun with the fix: measured directly, no correction
 NRR = sorted(rerun)
-rr = {n: float(rerun[n]["run_s"]) for n in NRR}
+rr = {n: elapsed(rerun[n]) for n in NRR}
 rr_ratio = {n: rr[n] / corr_mean[n] for n in NRR}
-eff1_r = {n: rr[1] / rr[n] / n for n in NRR}
-effn_r = {n: rr[8] / rr[n] / nodes(n) for n in NRR if n >= 8}
 xr = np.array(NRR, float)
 
+inner_all = {(r["set"], int(r["nproc"])): int(r["inner1"]) for r in iters}
 with open(DATA / "derived_scaling.csv", "w", newline="") as f:
-    w = csv.writer(f, lineterminator="\n")
-    w.writerow(
-        [
-            "nproc",
-            "nodes",
-            "n_runs",
-            "run_mean_s",
-            "run_min_s",
-            "run_max_s",
-            "edge_loop_s",
-            "run_corrected_s",
-            "eff_vs_1p",
-            "eff_vs_1p_corrected",
-            "eff_per_node_vs_8p",
-            "eff_per_node_vs_8p_corrected",
-            "rerun_s",
-            "rerun_vs_corrected",
-            "rerun_eff_vs_1p",
-            "rerun_eff_per_node_vs_8p",
-        ]
+    cols = (
+        "nproc,nodes,elapsed_s,eff_vs_1p,eff_per_node_vs_8p,outer_flow,inner_flow,"
+        "july_n_runs,july_mean_s,july_min_s,july_max_s,july_edge_loop_s,"
+        "july_corrected_s,july_eff_vs_1p_corrected,july_eff_per_node_vs_8p_corrected,"
+        "rerun_s,rerun_vs_july_corrected"
     )
+    w = csv.writer(f, lineterminator="\n")
+    w.writerow(cols.split(","))
     for n in NPROCS:
-        w.writerow(
-            [
-                n,
-                nodes(n),
-                len(run[n]),
-                f"{run_mean[n]:.1f}",
-                f"{min(run[n]):.1f}",
-                f"{max(run[n]):.1f}",
-                f"{loop[n]:.1f}",
-                f"{corr_mean[n]:.1f}",
-                f"{eff1_m[n]:.3f}",
-                f"{eff1_c[n]:.3f}",
-                f"{effn_m[n]:.3f}" if n >= 8 else "",
-                f"{effn_c[n]:.3f}" if n >= 8 else "",
-                f"{rr[n]:.1f}" if n in rr else "",
-                f"{rr_ratio[n]:.3f}" if n in rr else "",
-                f"{eff1_r[n]:.3f}" if n in rr else "",
-                f"{effn_r[n]:.3f}" if n in effn_r else "",
-            ]
-        )
+        row = [n, nodes(n)]
+        if n in sw:
+            row += [f"{sw[n]:.1f}", f"{eff1_s[n]:.3f}"]
+            row += [f"{effn_s[n]:.3f}" if n >= 8 else ""]
+            row += [sweep[n]["solve1_n"], inner_all[SWEEP, n]]
+        else:
+            row += [""] * 5
+        row += [len(run[n]), f"{run_mean[n]:.1f}", f"{min(run[n]):.1f}"]
+        row += [f"{max(run[n]):.1f}", f"{loop[n]:.1f}", f"{corr_mean[n]:.1f}"]
+        row += [f"{eff1_c[n]:.3f}", f"{effn_c[n]:.3f}" if n >= 8 else ""]
+        row += [f"{rr[n]:.1f}", f"{rr_ratio[n]:.3f}"] if n in rr else ["", ""]
+        w.writerow(row)
 
 # ------------------------------------------------------- fig 1: wall time
 fig, ax = plt.subplots(figsize=(6.2, 4.2))
 shade_single_node(ax)
 x = np.array(NPROCS, float)
-ideal = t8c * 8 / x
-ax.plot(x, ideal, ls=(0, (4, 3)), lw=1.2, color=INK2, zorder=1)
+ax.plot(xs, sw[8] * 8 / xs, ls=(0, (4, 3)), lw=1.2, color=INK2, zorder=1)
 ax.text(
     300,
-    t8c * 8 / 300 * 0.55,
-    "ideal, from corrected 8p",
+    sw[8] * 8 / 300 * 0.6,
+    "ideal, from 8p (one node)",
     color=INK2,
     fontsize=8,
     ha="right",
     va="top",
 )
-ym = np.array([run_mean[n] for n in NPROCS])
-lo = ym - np.array([min(run[n]) for n in NPROCS])
-hi = np.array([max(run[n]) for n in NPROCS]) - ym
+ym = np.array([run_mean[n] for n in NSW])
+lo = ym - np.array([min(run[n]) for n in NSW])
+hi = np.array([max(run[n]) for n in NSW]) - ym
 ax.errorbar(
-    x,
+    xs,
     ym,
     yerr=[lo, hi],
-    color=C_MEAS,
-    marker="o",
+    color=C_JULY,
+    marker="s",
+    ms=4,
     capsize=2,
-    lw=2,
-    label="measured (mean, min-max of sets)",
+    lw=1.4,
+    label="July, old build (mean, min-max of 3 runs)",
     zorder=3,
 )
 ax.plot(
-    x,
-    [corr_mean[n] for n in NPROCS],
-    color=C_CORR,
-    marker="s",
-    lw=2,
-    label="corrected (edge loop removed)",
+    xs,
+    [sw[n] for n in NSW],
+    color=C_SWEEP,
+    marker="o",
+    label="December, with the fixes (1 run)",
     zorder=4,
-)
-ax.plot(
-    xr,
-    [rr[n] for n in NRR],
-    color=C_RERUN,
-    marker="D",
-    ms=4.5,
-    lw=1.6,
-    label="rerun with the fix (1 run)",
-    zorder=5,
 )
 ax.set_yscale("log")
 ax.set_ylabel("wall-clock time (s)")
-log2_axis(ax, NPROCS)
+log2_axis(ax, NSW)
 ax.set_title("Strong scaling: wall-clock time")
-ax.legend(loc="upper right")
-ax.annotate(
-    f"{run_mean[1] / 3600:.1f} h",
-    (1, run_mean[1]),
-    textcoords="offset points",
-    xytext=(9, 3),
-    color=INK,
-    fontsize=8,
-)
-ax.annotate(
-    f"{run_mean[1024]:.0f} s",
-    (1024, run_mean[1024]),
-    textcoords="offset points",
-    xytext=(-6, -15),
-    ha="center",
-    color=INK,
-    fontsize=8,
-)
-ax.annotate(
-    f"{run_mean[2048]:.0f} s (1 run)",
-    (2048, run_mean[2048]),
-    textcoords="offset points",
-    xytext=(-38, 8),
-    color=INK,
-    fontsize=8,
-)
+ax.legend(loc="upper right", fontsize=8)
+for n, lab, off in (
+    (1, f"{sw[1] / 3600:.1f} h", (-2, -16)),
+    (8, f"{sw[8] / 3600:.1f} h", (-6, -14)),
+    (1024, f"{sw[1024]:.0f} s", (15, -3)),
+):
+    ax.annotate(
+        lab,
+        (n, sw[n]),
+        textcoords="offset points",
+        xytext=off,
+        ha="center",
+        color=INK,
+        fontsize=8,
+    )
 save(fig, "fig1_wall_time")
 
 # ------------------------------------------------------ fig 2: efficiency
 fig, (axa, axb) = plt.subplots(1, 2, figsize=(10.0, 4.0), sharey=True)
 shade_single_node(axa, y=0.97, va="top")
-axa.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
-axa.plot(x, [eff1_m[n] for n in NPROCS], color=C_MEAS, marker="o", label="measured")
-axa.plot(x, [eff1_c[n] for n in NPROCS], color=C_CORR, marker="s", label="corrected")
-axa.plot(xr, [eff1_r[n] for n in NRR], color=C_RERUN, marker="D", ms=4.5, label="rerun")
-axa.set_title("(a) Efficiency relative to 1 process")
-axa.set_ylabel("parallel efficiency")
-log2_axis(axa, NPROCS, rotate=True)
-axa.legend(loc="lower left")
-
-xn = [n for n in NPROCS if n >= 8]
-axb.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
-axb.plot(xn, [effn_m[n] for n in xn], color=C_MEAS, marker="o", label="measured")
-axb.plot(xn, [effn_c[n] for n in xn], color=C_CORR, marker="s", label="corrected")
-xnr = [n for n in NRR if n >= 8]
-axb.plot(
-    xnr, [effn_r[n] for n in xnr], color=C_RERUN, marker="D", ms=4.5, label="rerun"
-)
-axb.legend(loc="lower left")
-axb.set_title("(b) Efficiency per node relative to 1 node (8p)")
-log2_axis(axb, xn, rotate=True)
-axb.set_xlabel("MPI processes (nodes = processes / 8)")
-for ax_ in (axa, axb):
+xn = [n for n in NSW if n >= 8]
+for ax_, ns, e_s, e_c in (
+    (axa, NSW, eff1_s, eff1_c),
+    (axb, xn, effn_s, effn_c),
+):
+    ax_.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
+    ax_.plot(
+        ns,
+        [e_c[n] for n in ns],
+        color=C_JULY,
+        marker="s",
+        ms=4,
+        lw=1.4,
+        label="July, corrected for the edge loop",
+    )
+    ax_.plot(
+        ns, [e_s[n] for n in ns], color=C_SWEEP, marker="o", label="December sweep"
+    )
+    log2_axis(ax_, ns, rotate=True)
     ax_.yaxis.set_major_formatter(mpl.ticker.PercentFormatter(1.0, decimals=0))
     ax_.set_ylim(0, 1.3)
+    ax_.legend(loc="lower left")
+for n, off in ((16, (0, 8)), (128, (0, 8)), (512, (12, 13)), (1024, (13, 5))):
+    axb.annotate(
+        f"{100 * effn_s[n]:.0f}%",
+        (n, effn_s[n]),
+        textcoords="offset points",
+        xytext=off,
+        ha="center",
+        fontsize=8,
+        color=INK,
+    )
+axa.set_title("(a) Efficiency relative to 1 process")
+axa.set_ylabel("parallel efficiency")
+axb.set_title("(b) Efficiency per node relative to 1 node (8p)")
+axb.set_xlabel("MPI processes (nodes = processes / 8)")
 save(fig, "fig2_efficiency")
 
 # ------------------------------- fig 3: flow linear solve per inner iteration
-inner = {int(r["nproc"]): int(r["inner1"]) for r in iters if r["set"] == "run_1"}
+inner = {n: inner_all["run_1", n] for n in NPROCS}
 t_it = {n: mean(n, "lin1_s") / inner[n] for n in NPROCS}
 eff_it = {n: t_it[1] / t_it[n] / n for n in NPROCS}
 reuse_kb = {n: 2 * (NCPL_TOTAL / n) * 8 / 1024 for n in NPROCS}
@@ -354,27 +339,30 @@ fig, (axa, axb) = plt.subplots(
 )
 shade_single_node(axa)
 axa.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
-axa.plot(x, [eff_it[n] for n in NPROCS], color=C_MEAS, marker="o", label="run_1-3")
-t_it_r = {n: float(rerun[n]["lin1_s"]) / inner[n] for n in NRR}
 axa.plot(
-    xr,
-    [t_it_r[1] / t_it_r[n] / n for n in NRR],
-    color=C_RERUN,
-    marker="D",
-    ms=4.5,
+    x,
+    [eff_it[n] for n in NPROCS],
+    color=C_JULY,
+    marker="s",
+    ms=4,
     lw=1.4,
-    label="rerun",
+    label="July",
+)
+t_it_s = {n: float(sweep[n]["lin1_s"]) / inner_all[SWEEP, n] for n in NSW}
+eff_it_s = {n: t_it_s[1] / t_it_s[n] / n for n in NSW}
+axa.plot(
+    xs, [eff_it_s[n] for n in NSW], color=C_SWEEP, marker="o", label="December sweep"
 )
 axa.legend(loc="lower center")
 axa.yaxis.set_major_formatter(mpl.ticker.PercentFormatter(1.0, decimals=0))
-axa.set_ylim(0.8, 1.35)
+axa.set_ylim(0.8, 1.45)
 axa.set_ylabel("efficiency per\ninner iteration")
 axa.set_title("(a) Flow linear solve: time per inner iteration vs 1 process")
-for n, off in ((1, (0, 8)), (16, (0, 8)), (2048, (-6, -15))):
-    lab = f"{t_it[n]:.2f} s" if t_it[n] >= 1 else f"{1000 * t_it[n]:.3g} ms"
+for n, off in ((1, (0, -15)), (16, (0, 8)), (1024, (14, 10))):
+    lab = f"{t_it_s[n]:.2f} s" if t_it_s[n] >= 1 else f"{1000 * t_it_s[n]:.3g} ms"
     axa.annotate(
         lab + " / it",
-        (n, eff_it[n]),
+        (n, eff_it_s[n]),
         textcoords="offset points",
         xytext=off,
         ha="center",
@@ -383,7 +371,8 @@ for n, off in ((1, (0, 8)), (16, (0, 8)), (2048, (-6, -15))):
     )
 
 shade_single_node(axb, label=False)
-axb.plot(x, [reuse_kb[n] for n in NPROCS], color=C_MEAS, marker="o")
+axb.plot(x, [reuse_kb[n] for n in NPROCS], color=INK2, marker="o")
+axb.set_ylim(1, 1e5)
 for val, lab in ((L2_KB, "L2 per core (512 KB)"), (L3_KB, "L3 per CCX (16 MB)")):
     axb.axhline(val, color=INK2, lw=1, ls=(0, (2, 2)))
     axb.text(1500, val * 1.15, lab, color=INK2, fontsize=8, ha="right", va="bottom")
@@ -399,26 +388,18 @@ comp_names = [
     "flow formulate",
     "transport solve",
     "initialize",
-    "edge loop (calc_max_conns)",
     "other",
 ]
 shares = []
-for n in NPROCS:
-    total = run_mean[n]
-    parts = [
-        mean(n, "lin1_s"),
-        mean(n, "form1_s"),
-        mean(n, "solve2_s"),
-        mean(n, "init_s"),
-        loop[n],
-    ]
-    parts.append(total - sum(parts))
-    shares.append([p / total for p in parts])
+for n in NSW:
+    parts = [float(sweep[n][k]) for k in ("lin1_s", "form1_s", "solve2_s", "init_s")]
+    parts.append(sw[n] - sum(parts))
+    shares.append([p / sw[n] for p in parts])
 shares = np.array(shares)
 
 fig, ax = plt.subplots(figsize=(7.6, 4.0))
-pos = np.arange(len(NPROCS))
-bottom = np.zeros(len(NPROCS))
+pos = np.arange(len(NSW))
+bottom = np.zeros(len(NSW))
 for i, name in enumerate(comp_names):
     ax.bar(
         pos,
@@ -431,13 +412,14 @@ for i, name in enumerate(comp_names):
         label=name,
     )
     bottom += shares[:, i]
-ax.set_xticks(pos, [str(n) for n in NPROCS])
+ax.set_xticks(pos, [str(n) for n in NSW])
 ax.set_xlabel("MPI processes (8 per node)")
 ax.set_ylabel("share of wall-clock time (rank 0)")
 ax.yaxis.set_major_formatter(mpl.ticker.PercentFormatter(1.0, decimals=0))
 ax.set_ylim(0, 1)
 ax.grid(axis="x", visible=False)
-ax.set_title("Where the time goes (mean of sets, rank-0 profiler)")
+ax.set_axisbelow(True)
+ax.set_title("Where the time goes (December sweep, rank 0)")
 ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
 save(fig, "fig4_breakdown")
 
@@ -446,7 +428,7 @@ fig, (axa, axb) = plt.subplots(1, 2, figsize=(9.0, 3.9))
 lim = [min(bud.min(), bud_pred.min()) * 0.8, max(bud.max(), bud_pred.max()) * 1.2]
 axa.plot(lim, lim, color=INK2, lw=1, ls=(0, (4, 3)))
 axa.scatter(
-    bud_pred, bud, s=16, color=C_MEAS, edgecolor="white", linewidth=0.6, zorder=3
+    bud_pred, bud, s=16, color=C_JULY, edgecolor="white", linewidth=0.6, zorder=3
 )
 # rerun: the loop is gone, so rank-0 budget time should be a * cells
 rb_pred = np.array([a_fit * NCPL_TOTAL * 240 / n for n in NRR if n > 1])
@@ -486,7 +468,7 @@ axa.text(
 lim = [0, max(wait_pred.max(), wait_meas.max()) * 1.05]
 axb.plot(lim, lim, color=INK2, lw=1, ls=(0, (4, 3)))
 axb.scatter(
-    wait_pred, wait_meas, s=16, color=C_MEAS, edgecolor="white", linewidth=0.6, zorder=3
+    wait_pred, wait_meas, s=16, color=C_JULY, edgecolor="white", linewidth=0.6, zorder=3
 )
 axb.set_xlim(lim)
 axb.set_ylim(lim)
@@ -513,8 +495,8 @@ shade_single_node(axa, y=0.97, va="top")
 mx_ = np.array([max(mem[n]) for n in NPROCS])
 mn_ = np.array([min(mem[n]) for n in NPROCS])
 md_ = np.array([st.mean(mem[n]) for n in NPROCS])
-axa.vlines(x, mn_, mx_, color=C_MEAS, lw=4, alpha=0.35)
-axa.plot(x, md_, color=C_MEAS, marker="o", label="mean per rank (bar: min-max)")
+axa.vlines(x, mn_, mx_, color=C_JULY, lw=4, alpha=0.35)
+axa.plot(x, md_, color=C_JULY, marker="o", label="mean per rank (bar: min-max)")
 axa.plot(
     x,
     [sum(mem[1]) / n for n in NPROCS],
@@ -533,7 +515,7 @@ axa.set_title("(a) Memory per rank vs. NUMA domain")
 log2_axis(axa, NPROCS, rotate=True)
 axa.legend(loc="lower left")
 
-axb.plot(x, [sum(mem[n]) for n in NPROCS], color=C_MEAS, marker="o")
+axb.plot(x, [sum(mem[n]) for n in NPROCS], color=C_JULY, marker="o")
 axb.set_ylim(0, None)
 axb.set_ylabel("MODFLOW memory, all ranks (GB)")
 axb.set_title("(b) Total memory, all ranks")
@@ -551,7 +533,7 @@ fig, (axa, axb) = plt.subplots(1, 2, figsize=(10.0, 3.9))
 for ax_ in (axa, axb):
     shade_single_node(ax_, label=ax_ is axa, y=0.97, va="top")
     ax_.axhline(1.0, color=INK2, lw=1, ls=(0, (4, 3)))
-axa.axhspan(0.97, 1.03, color=C_CORR, alpha=0.12, lw=0)
+axa.axhspan(0.97, 1.03, color=C_JULY, alpha=0.12, lw=0)
 axa.plot(xr, [rr_ratio[n] for n in NRR], color=C_RERUN, marker="D", ms=5)
 for n in NRR:
     if n >= 64:
@@ -565,7 +547,7 @@ for n in NRR:
             color=INK,
         )
 axa.set_ylim(0.8, 2.6)
-axa.set_ylabel("rerun / corrected run_1-3")
+axa.set_ylabel("rerun / corrected July")
 axa.set_title("(a) Rerun wall time vs. the correction (band: ±3%)")
 log2_axis(axa, NRR, rotate=True)
 for key, lab, col, mk in comp:
@@ -573,7 +555,7 @@ for key, lab, col, mk in comp:
     axb.plot(xr, ratio, color=col, marker=mk, lw=1.6, label=lab)
 axb.set_yscale("log", base=2)
 axb.yaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda v, _: f"{v:g}x"))
-axb.set_ylabel("rerun / mean of run_1-3")
+axb.set_ylabel("rerun / mean of July")
 axb.set_title("(b) Per component (rank 0)")
 log2_axis(axb, NRR, rotate=True)
 axb.legend(loc="upper left", fontsize=8, bbox_to_anchor=(0.16, 1.0))
@@ -590,9 +572,11 @@ print(
 print(f"wait check: slope {wslope:.3f}, intercept {wicpt:.1f} s, r = {wcorr:.4f}")
 for n in NPROCS:
     print(
-        f"{n:5d}  meas {run_mean[n]:9.1f}  loop {loop[n]:7.1f}  "
-        f"corr {corr_mean[n]:9.1f}  "
-        f"E1 {eff1_m[n]:.2f}/{eff1_c[n]:.2f}"
-        + (f"  Enode {effn_m[n]:.2f}/{effn_c[n]:.2f}" if n >= 8 else "")
-        + (f"  rerun {rr[n]:9.1f} ({100 * (rr_ratio[n] - 1):+.1f}%)" if n in rr else "")
+        f"{n:5d}  July {run_mean[n]:9.1f}  loop {loop[n]:7.1f}"
+        f"  corr {corr_mean[n]:9.1f}"
+        + (f"  rerun {100 * (rr_ratio[n] - 1):+6.1f}%" if n in rr else "")
+        + (f"  sweep {sw[n]:9.1f}  E1 {eff1_s[n]:.2f}" if n in sw else "")
+        + (f"  Enode {effn_s[n]:.2f}" if n in effn_s else "")
+        + (f"  vs corr {100 * (sw[n] / corr_mean[n] - 1):+.1f}%" if n in sw else "")
+        + (f"  Eit {eff_it_s[n]:.2f}/{eff_it[n]:.2f}" if n in sw else "")
     )
