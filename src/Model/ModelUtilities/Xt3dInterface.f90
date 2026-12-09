@@ -36,6 +36,9 @@ module Xt3dModule
     integer(I4B), dimension(:), pointer, contiguous :: ichatsv => null() !< start of the saved coefficients in chatsv for each connection n-m with m > n
     real(DP), dimension(:), pointer, contiguous :: chatsv => null() !< coefficients chat01, chati0 and chat1j saved for each connection for the flow calculation
     logical, pointer :: lchatsaved => null() !< indicates whether xt3d_fc has saved the coefficients in chatsv
+    real(DP), dimension(:, :), pointer, contiguous :: cellinsv => null() !< k11, k22, k33, angle1-3, sat and ibound of each cell at the last xt3d_fc
+    integer(I4B), dimension(:), pointer, contiguous :: icellchg => null() !< 1 if the inputs of the cell changed since the last xt3d_fc
+    integer(I4B), dimension(:), pointer, contiguous :: icondirty => null() !< 1 if the coefficients of the connections of the cell must be recomputed
     class(DisBaseType), pointer :: dis => null() !< discretization object
     ! pointers to npf variables
     real(DP), dimension(:), pointer, contiguous :: k11 => null() !< horizontal hydraulic conductivity
@@ -84,6 +87,7 @@ module Xt3dModule
     procedure, private :: xt3d_qnbrs
     procedure, private :: xt3d_save_chat
     procedure, private :: xt3d_get_chat
+    procedure, private :: xt3d_mark_changed
 
   end type Xt3dType
 
@@ -399,7 +403,7 @@ contains
     real(DP) :: chat01
     real(DP), dimension(this%nbrmax) :: chati0, chat1j
     real(DP) :: qnm, qnbrs
-    logical :: lsavechat
+    logical :: lsavechat, lreuse, lload0
     !
     ! -- Calculate xt3d conductance-like coefficients and put into amat and rhs
     ! -- as appropriate
@@ -407,6 +411,16 @@ contains
     nodes = this%dis%nodes
     nja = this%dis%con%nja
     lsavechat = size(this%ichatsv) > 0
+    !
+    ! -- Without Newton the coefficients of a connection depend only on the
+    !    conductivity, saturation and ibound of the two cells and their
+    !    neighbors. Find the cells where these changed, so the saved
+    !    coefficients can be reused for the other connections.
+    lreuse = .false.
+    if (size(this%cellinsv) > 0) then
+      call this%xt3d_mark_changed()
+      lreuse = this%lchatsaved
+    end if
     if (this%lamatsaved) then
       do i = 1, this%dis%con%nja
         call matrix_sln%add_value_pos(idxglo(i), this%amatpc(i))
@@ -424,9 +438,10 @@ contains
         if (this%iallpc(n) == 1) cycle
       end if
       nnbr0 = this%dis%con%ia(n + 1) - this%dis%con%ia(n) - 1
-      ! -- Load conductivity and connection info for cell 0.
-      call this%xt3d_load(nodes, n, nnbr0, inbr0, vc0, vn0, dl0, dl0n, &
-                          ck0, allhc0)
+      ! -- Load the neighbors of cell 0; the full conductivity and
+      !    connection info is only loaded when a connection is recomputed.
+      call this%xt3d_load_inbr(n, nnbr0, inbr0)
+      lload0 = .false.
       ! -- Loop over active neighbors of cell 0 that have a higher
       !    cell number (taking advantage of reciprocity).
       do il0 = 1, nnbr0
@@ -437,12 +452,27 @@ contains
         ! -- Skip if neighbor is inactive or has lower cell number.
         if ((m .eq. 0) .or. (m .lt. n)) cycle
         nnbr1 = this%dis%con%ia(m + 1) - this%dis%con%ia(m) - 1
-        ! -- Load conductivity and connection info for cell 1.
-        call this%xt3d_load(nodes, m, nnbr1, inbr1, vc1, vn1, dl1, dl1n, &
-                            ck1, allhc1)
         ! -- Set various indices.
         call this%xt3d_indices(n, m, il0, ii01, jjs01, il01, il10, &
                                ii00, ii11, ii10)
+        !
+        ! -- Reuse the saved coefficients if nothing they depend on changed
+        if (lreuse .and. this%icondirty(n) == 0 .and. &
+            this%icondirty(m) == 0) then
+          call this%xt3d_load_inbr(m, nnbr1, inbr1)
+          call this%xt3d_get_chat(ii01, nnbr0, nnbr1, chat01, chati0, chat1j)
+          call xt3d_assemble()
+          cycle
+        end if
+        !
+        ! -- Load conductivity and connection info for cells 0 and 1.
+        if (.not. lload0) then
+          call this%xt3d_load(nodes, n, nnbr0, inbr0, vc0, vn0, dl0, dl0n, &
+                              ck0, allhc0)
+          lload0 = .true.
+        end if
+        call this%xt3d_load(nodes, m, nnbr1, inbr1, vc1, vn1, dl1, dl1n, &
+                            ck1, allhc1)
         ! -- Compute areas.
         if (this%inewton /= 0) then
           ar01 = DONE
@@ -483,30 +513,35 @@ contains
           call this%xt3d_save_chat(ii01, nnbr0, nnbr1, chat01, chati0, chat1j)
         end if
         !
-        ! -- Contribute to rows for cells 0 and 1.
-        call matrix_sln%add_value_pos(idxglo(ii00), -chat01)
-        call matrix_sln%add_value_pos(idxglo(ii01), chat01)
-        call matrix_sln%add_value_pos(idxglo(ii11), -chat01)
-        call matrix_sln%add_value_pos(idxglo(ii10), chat01)
-        if (this%ixt3d == 1) then
-          call this%xt3d_amat_nbrs(nodes, n, ii00, nnbr0, nja, matrix_sln, &
-                                   inbr0, idxglo, chati0)
-          call this%xt3d_amat_nbrnbrs(nodes, n, m, ii01, nnbr1, nja, matrix_sln, &
-                                      inbr1, idxglo, chat1j)
-          call this%xt3d_amat_nbrs(nodes, m, ii11, nnbr1, nja, matrix_sln, &
-                                   inbr1, idxglo, chat1j)
-          call this%xt3d_amat_nbrnbrs(nodes, m, n, ii10, nnbr0, nja, matrix_sln, &
-                                      inbr0, idxglo, chati0)
-        else
-          call this%xt3d_rhs(nodes, n, m, nnbr0, inbr0, chati0, hnew, rhs)
-          call this%xt3d_rhs(nodes, m, n, nnbr1, inbr1, chat1j, hnew, rhs)
-        end if
+        call xt3d_assemble()
         !
       end do
     end do
     !
     ! -- The saved coefficients now belong to the latest heads and saturations
     if (lsavechat) this%lchatsaved = .true.
+  contains
+    !> @brief Add the coefficients of connection n-m to amat or rhs
+    subroutine xt3d_assemble()
+      ! -- Contribute to rows for cells 0 and 1.
+      call matrix_sln%add_value_pos(idxglo(ii00), -chat01)
+      call matrix_sln%add_value_pos(idxglo(ii01), chat01)
+      call matrix_sln%add_value_pos(idxglo(ii11), -chat01)
+      call matrix_sln%add_value_pos(idxglo(ii10), chat01)
+      if (this%ixt3d == 1) then
+        call this%xt3d_amat_nbrs(nodes, n, ii00, nnbr0, nja, matrix_sln, &
+                                 inbr0, idxglo, chati0)
+        call this%xt3d_amat_nbrnbrs(nodes, n, m, ii01, nnbr1, nja, matrix_sln, &
+                                    inbr1, idxglo, chat1j)
+        call this%xt3d_amat_nbrs(nodes, m, ii11, nnbr1, nja, matrix_sln, &
+                                 inbr1, idxglo, chat1j)
+        call this%xt3d_amat_nbrnbrs(nodes, m, n, ii10, nnbr0, nja, matrix_sln, &
+                                    inbr0, idxglo, chati0)
+      else
+        call this%xt3d_rhs(nodes, n, m, nnbr0, inbr0, chati0, hnew, rhs)
+        call this%xt3d_rhs(nodes, m, n, nnbr1, inbr1, chat1j, hnew, rhs)
+      end if
+    end subroutine xt3d_assemble
   end subroutine xt3d_fc
 
   !> @brief Formulate for permanently confined connections and save in amatpc
@@ -1066,6 +1101,9 @@ contains
       call mem_deallocate(this%iallpc)
       call mem_deallocate(this%ichatsv)
       call mem_deallocate(this%chatsv)
+      call mem_deallocate(this%cellinsv)
+      call mem_deallocate(this%icellchg)
+      call mem_deallocate(this%icondirty)
     end if
     !
     ! -- Scalars
@@ -1194,6 +1232,26 @@ contains
       end do
       call mem_allocate(this%chatsv, nchat, 'CHATSV', this%memoryPath)
       this%chatsv = DZERO
+    end if
+    !
+    ! -- Allocate the inputs saved to find the connections whose coefficients
+    !    can be reused in xt3d_fc. Only without Newton, where the
+    !    coefficients do not depend on head.
+    if (size(this%chatsv) > 0 .and. this%inewton == 0) then
+      call mem_allocate(this%cellinsv, 8, this%dis%nodes, 'CELLINSV', &
+                        this%memoryPath)
+      call mem_allocate(this%icellchg, this%dis%nodes, 'ICELLCHG', &
+                        this%memoryPath)
+      call mem_allocate(this%icondirty, this%dis%nodes, 'ICONDIRTY', &
+                        this%memoryPath)
+      ! -- no input has this value, so all cells count as changed at first
+      this%cellinsv = -huge(DONE)
+      this%icellchg = 1
+      this%icondirty = 1
+    else
+      call mem_allocate(this%cellinsv, 0, 0, 'CELLINSV', this%memoryPath)
+      call mem_allocate(this%icellchg, 0, 'ICELLCHG', this%memoryPath)
+      call mem_allocate(this%icondirty, 0, 'ICONDIRTY', this%memoryPath)
     end if
     !
     ! -- Allocate work arrays
@@ -1666,6 +1724,70 @@ contains
       end if
     end do
   end subroutine xt3d_rhs
+
+  !> @brief Mark the cells whose connections need new coefficients
+  !!
+  !! Compares the conductivity, angles, saturation and ibound of each cell
+  !! with the values at the previous call. Without Newton, the coefficients
+  !! of connection n-m depend on
+  !!  - the conductivity, angles, saturation and ibound of n and m,
+  !!  - the ibound of the neighbors of n and m, and
+  !!  - if nozee is false, the saturation of the horizontally connected
+  !!    neighbors of n and m (through the connection vectors).
+  !! A cell is marked in icondirty if any of these changed for its
+  !! connections; connection n-m must be recomputed if n or m is marked.
+  !<
+  subroutine xt3d_mark_changed(this)
+    ! -- dummy
+    class(Xt3dType) :: this
+    ! -- local
+    integer(I4B) :: n, ii, ichg
+    real(DP), dimension(8) :: cellin
+    !
+    ! -- icellchg is 0 if nothing changed, 1 if only the cell itself is
+    !    affected, 2 if its horizontal neighbors are also affected (saturation
+    !    change when nozee is false) and 3 if all neighbors are (ibound change)
+    do n = 1, this%dis%nodes
+      cellin(1) = this%k11(n)
+      cellin(2) = this%k22(n)
+      cellin(3) = this%k33(n)
+      cellin(4) = this%angle1(n)
+      if (this%nozee) then
+        cellin(5) = DZERO
+        cellin(6) = DZERO
+      else
+        cellin(5) = this%angle2(n)
+        cellin(6) = this%angle3(n)
+      end if
+      cellin(7) = this%sat(n)
+      cellin(8) = real(this%ibound(n), DP)
+      ichg = 0
+      if (any(cellin(1:6) /= this%cellinsv(1:6, n))) ichg = 1
+      if (cellin(7) /= this%cellinsv(7, n)) then
+        if (this%nozee) then
+          ichg = max(ichg, 1)
+        else
+          ichg = 2
+        end if
+      end if
+      if (cellin(8) /= this%cellinsv(8, n)) ichg = 3
+      if (ichg > 0) this%cellinsv(:, n) = cellin
+      this%icellchg(n) = ichg
+    end do
+    !
+    do n = 1, this%dis%nodes
+      this%icondirty(n) = min(this%icellchg(n), 1)
+    end do
+    do n = 1, this%dis%nodes
+      if (this%icellchg(n) < 2) cycle
+      do ii = this%dis%con%ia(n) + 1, this%dis%con%ia(n + 1) - 1
+        if (this%icellchg(n) == 3 .or. &
+            this%dis%con%ihc(this%dis%con%jas(ii)) /= 0) then
+          this%icondirty(this%dis%con%ja(ii)) = 1
+        end if
+      end do
+    end do
+  end subroutine xt3d_mark_changed
 
   !> @brief Save the coefficients of connection n-m for the flow calculation
   !<
