@@ -5,19 +5,22 @@ the parallel (extended) build of MODFLOW 6 on the Snellius `rome` partition. The
 for the paper are the **December 2026 sweep** (`run_11_shm`). Earlier sets are kept for
 comparison; see [Earlier runs](#earlier-runs).
 
-| ranks | nodes | wall time | speedup from 1 node | efficiency per node |
+| ranks | nodes | wall time | speedup from 2 nodes | efficiency per node |
 |---:|---:|---:|---:|---:|
 | 1 | 1 | 16:02:46 | | |
 | 2 | 1 | 7:50:13 | | |
 | 4 | 1 | 3:47:54 | | |
-| 8 | 1 | 1:50:13 | 1.0 | 100% |
-| 16 | 2 | 47:26 | 2.3 | 116% |
-| 32 | 4 | 24:34 | 4.5 | 112% |
-| 64 | 8 | 12:26 | 8.9 | 111% |
-| 128 | 16 | 6:17 | 17.5 | 109% |
-| 256 | 32 | 3:20 | 33.1 | 104% |
-| 512 | 64 | 1:48 | 61.1 | 96% |
-| 1024 | 128 | 1:10 | 94.6 | 74% |
+| 8 | 1 | 1:50:13 | 0.43 | 86% |
+| 16 | 2 | 47:26 | 1.0 | 100% |
+| 32 | 4 | 24:34 | 1.9 | 97% |
+| 64 | 8 | 12:26 | 3.8 | 95% |
+| 128 | 16 | 6:17 | 7.5 | 94% |
+| 256 | 32 | 3:20 | 14.3 | 89% |
+| 512 | 64 | 1:48 | 26.3 | 82% |
+| 1024 | 128 | 1:10 | 40.7 | 64% |
+
+The baseline is 16p on 2 nodes, the first point at which every rank fits in its NUMA
+domain (see [Fig. 2](#fig-2-parallel-efficiency)).
 
 The figures and [data/derived_scaling.csv](data/derived_scaling.csv) are made by
 [plot_scaling.py](plot_scaling.py) from the CSV files in [data/](data/):
@@ -92,8 +95,8 @@ spends blocked in file access.
 
 ![](figures/fig1_wall_time.png)
 
-- **Time falls from 16.0 h on 1 rank to 70 s on 1024 ranks.** From one full node (8p) to
-  128 nodes the speedup is 95×.
+- **Time falls from 16.0 h on 1 rank to 70 s on 1024 ranks.** From 2 nodes (16p) to 128
+  nodes the speedup is 41×, against 64× ideal.
 - **The sweep is 4% faster than July at 1p and 17–26% faster from 2p up.** Up to 16p, much
   of that is the edge loop. The flow linear solve is also 6–9% faster per iteration, and
   the matrix assembly takes about a third less time per outer iteration in parallel. We
@@ -105,11 +108,11 @@ spends blocked in file access.
 
 ![](figures/fig2_efficiency.png)
 
-- **(b) is the baseline proposed for the paper: efficiency per node relative to one full
-  node (8p).** It stays above 100% up to 32 nodes, and is 96% at 64 nodes and 74% at 128
-  nodes.
-- **The 8p run is slowed by memory overflow (Fig. 3)**, by roughly 10%. The efficiencies
-  per node are therefore too high by about the same factor.
+- **(b) is the baseline for the paper: efficiency per node relative to 2 nodes (16p).**
+  It is 94% or more up to 16 nodes, 82% at 64 nodes and 64% at 128 nodes.
+- **Why not one node (8p):** the 8p run reaches only 86% of the 16p speed per node. Its
+  largest rank does not fit in its NUMA domain and slows all others down (Fig. 3). Taken
+  as the baseline, it would raise every efficiency above 100% up to 32 nodes.
 - **(a) Relative to 1p, the speedup is more than ideal up to 512p.** At 8p it is 8.7×.
   This comes from the linear solver, which is slower per cell at low rank counts (Fig. 3).
   In July the edge loop hid it.
@@ -129,32 +132,22 @@ This takes out the iteration counts and shows the solver kernel alone.
 
 - **Superlinear from 2p, peaking at 133% at 16p.** It stays at 128–130% up to 128p and
   falls to 106% at 1024p. July shows the same shape.
-- **The 8p run is slowed by memory overflow.** Its largest rank (rank 4) needs 33 GiB, more
-  than its 32 GB NUMA domain holds, and 4.2 GiB of that sits in the domain of rank 5. In the
-  first time step, both ranks are slower than the rest in the vector updates (1.4 against
-  1.0 ns per cell), although all of rank 5's own memory is local. The likely cause is that
-  the two ranks share one domain's memory bandwidth. All other ranks wait for rank 4 in every
-  iteration. Those other ranks run at the same speed per cell as at 16p.
-- **The cause of the slower 1p–4p runs is not known.** Their memory overflows too, but a
-  control run shows that distance alone isn't the reason. Time per cell and call, at most 50
-  iterations:
-
-  | ranks | memory outside own domain | matrix–vector product | vector update | ILU0 solve |
-  |---|---:|---:|---:|---:|
-  | 1 | 76% | 11.1 ns | 1.5 ns | 13.4 ns |
-  | 2 | 58–59% | 9.9–10.2 ns | 1.2 ns | 12.5 ns |
-  | 4 | 31–40% | 8.6–9.0 ns | 1.0–1.2 ns | 12.1–12.4 ns |
-  | 16, memory local | 0% | 7.8 ns | 0.97 ns | 11.5 ns |
-  | 16, memory in neighbouring domain | 100% | 7.8 ns | 1.00 ns | 11.5 ns |
-
-  - Placing all memory in the neighbouring domain changes the solver time by under 1%.
-  - The kernel's automatic NUMA balancing is one candidate: it moves memory between domains,
-    but not memory that is explicitly bound, as in the control. Memory in domains further away
-    is another. Neither has been tested.
+- **The 8p run is slowed by one rank.** Rank 4, the largest, needs 33 GiB, more than its
+  32 GB NUMA domain, and 4.2 GiB spills into the domain of rank 5. Rank 4 spends 464 ms of
+  work per iteration against 394–427 ms for the others, and they all wait for it. Most
+  other ranks run at the 16p speed per cell.
+  - Running the same 8 ranks on 2 nodes, so that rank 4 overflows into an unused domain,
+    makes the solve only 3% faster: 507 against 524 ms per iteration, while 16p takes
+    459 ms for the same number of cells per rank. Shared memory bandwidth therefore
+    explains only a small part, and the rest is not known.
+- **The 1p–4p runs are also slower per cell**: at 1p the matrix–vector product takes 42%
+  longer per cell than at 16p. Their memory overflows too, but a control run with all
+  memory in the neighbouring domain changes the solver time by under 1%, so distance
+  alone is not the reason. The cause is not known.
 - **Cache effects are small.** A simulation of the solver's memory accesses on this grid
   gives 7% less memory traffic per cell at 2p than at 1p, and no change from 2p to 16p.
-- The data are in `run_12_numa`, `run_13_petsclog`, `run_14_place` and `run_15_membind` on
-  Snellius.
+- The data are in `run_12_numa`, `run_13_petsclog`, `run_14_place`, `run_15_membind` and
+  `run_16_8p2n` on Snellius.
 - **The decline above 128p** comes from fixed costs per iteration (halo exchange, the
   global reductions in BiCGSTAB, imbalance), which weigh more as each rank's share shrinks.
 

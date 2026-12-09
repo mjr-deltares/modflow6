@@ -180,7 +180,10 @@ r2_mem = (
 loop = {n: c_fit * loopmax[n] for n in NPROCS}  # wall-time cost (slowest rank)
 corr_mean = {n: run_mean[n] - loop[n] for n in NPROCS}
 
-t1c, t8c = corr_mean[1], corr_mean[8]
+# efficiency per node is taken relative to 16p (2 nodes): the first point where
+# every rank fits in its NUMA domain (8p overflows, see README)
+BASE = 16
+t1c, tbc = corr_mean[1], corr_mean[BASE]
 
 
 def nodes(n):
@@ -188,13 +191,13 @@ def nodes(n):
 
 
 eff1_c = {n: t1c / corr_mean[n] / n for n in NPROCS}
-effn_c = {n: t8c / corr_mean[n] / nodes(n) for n in NPROCS if n >= 8}
+effn_c = {n: tbc * nodes(BASE) / corr_mean[n] / nodes(n) for n in NPROCS if n >= 8}
 
 # the paper sweep: one run per N, no correction needed
 NSW = sorted(sweep)
 sw = {n: elapsed(sweep[n]) for n in NSW}
 eff1_s = {n: sw[1] / sw[n] / n for n in NSW}
-effn_s = {n: sw[8] / sw[n] / nodes(n) for n in NSW if n >= 8}
+effn_s = {n: sw[BASE] * nodes(BASE) / sw[n] / nodes(n) for n in NSW if n >= 8}
 xs = np.array(NSW, float)
 
 # rerun with the fix: measured directly, no correction
@@ -206,9 +209,9 @@ xr = np.array(NRR, float)
 inner_all = {(r["set"], int(r["nproc"])): int(r["inner1"]) for r in iters}
 with open(DATA / "derived_scaling.csv", "w", newline="") as f:
     cols = (
-        "nproc,nodes,elapsed_s,eff_vs_1p,eff_per_node_vs_8p,outer_flow,inner_flow,"
+        "nproc,nodes,elapsed_s,eff_vs_1p,eff_per_node_vs_16p,outer_flow,inner_flow,"
         "july_n_runs,july_mean_s,july_min_s,july_max_s,july_edge_loop_s,"
-        "july_corrected_s,july_eff_vs_1p_corrected,july_eff_per_node_vs_8p_corrected,"
+        "july_corrected_s,july_eff_vs_1p_corrected,july_eff_per_node_vs_16p_corrected,"
         "rerun_s,rerun_vs_july_corrected"
     )
     w = csv.writer(f, lineterminator="\n")
@@ -231,11 +234,11 @@ with open(DATA / "derived_scaling.csv", "w", newline="") as f:
 fig, ax = plt.subplots(figsize=(6.2, 4.2))
 shade_single_node(ax)
 x = np.array(NPROCS, float)
-ax.plot(xs, sw[8] * 8 / xs, ls=(0, (4, 3)), lw=1.2, color=INK2, zorder=1)
+ax.plot(xs, sw[BASE] * BASE / xs, ls=(0, (4, 3)), lw=1.2, color=INK2, zorder=1)
 ax.text(
     300,
-    sw[8] * 8 / 300 * 0.6,
-    "ideal, from 8p (one node)",
+    sw[BASE] * BASE / 300 * 0.6,
+    "ideal, from 16p (two nodes)",
     color=INK2,
     fontsize=8,
     ha="right",
@@ -310,7 +313,7 @@ for ax_, ns, e_s, e_c in (
     ax_.yaxis.set_major_formatter(mpl.ticker.PercentFormatter(1.0, decimals=0))
     ax_.set_ylim(0, 1.3)
     ax_.legend(loc="lower left")
-for n, off in ((16, (0, 8)), (128, (0, 8)), (512, (12, 13)), (1024, (13, 5))):
+for n, off in ((8, (0, -14)), (128, (0, -14)), (512, (12, 13)), (1024, (13, 5))):
     axb.annotate(
         f"{100 * effn_s[n]:.0f}%",
         (n, effn_s[n]),
@@ -322,7 +325,7 @@ for n, off in ((16, (0, 8)), (128, (0, 8)), (512, (12, 13)), (1024, (13, 5))):
     )
 axa.set_title("(a) Efficiency relative to 1 process")
 axa.set_ylabel("parallel efficiency")
-axb.set_title("(b) Efficiency per node relative to 1 node (8p)")
+axb.set_title("(b) Efficiency per node relative to 2 nodes (16p)")
 axb.set_xlabel("MPI processes (nodes = processes / 8)")
 save(fig, "fig2_efficiency")
 
