@@ -412,10 +412,11 @@ contains
     nja = this%dis%con%nja
     lsavechat = size(this%ichatsv) > 0
     !
-    ! -- Without Newton the coefficients of a connection depend only on the
-    !    conductivity, saturation and ibound of the two cells and their
-    !    neighbors. Find the cells where these changed, so the saved
-    !    coefficients can be reused for the other connections.
+    ! -- The coefficients of a connection (before scaling by area with
+    !    Newton) depend only on the conductivity, saturation and ibound of
+    !    the two cells and their neighbors. Find the cells where these
+    !    changed, so the saved coefficients can be reused for the other
+    !    connections.
     lreuse = .false.
     if (size(this%cellinsv) > 0) then
       call this%xt3d_mark_changed()
@@ -456,35 +457,43 @@ contains
         call this%xt3d_indices(n, m, il0, ii01, jjs01, il01, il10, &
                                ii00, ii11, ii10)
         !
-        ! -- Reuse the saved coefficients if nothing they depend on changed
+        ! -- Reuse the saved coefficients if nothing they depend on changed.
+        !    With Newton these are the coefficients before scaling by area.
         if (lreuse .and. this%icondirty(n) == 0 .and. &
             this%icondirty(m) == 0) then
           call this%xt3d_load_inbr(m, nnbr1, inbr1)
           call this%xt3d_get_chat(ii01, nnbr0, nnbr1, chat01, chati0, chat1j)
-          call xt3d_assemble()
-          cycle
-        end if
-        !
-        ! -- Load conductivity and connection info for cells 0 and 1.
-        if (.not. lload0) then
-          call this%xt3d_load(nodes, n, nnbr0, inbr0, vc0, vn0, dl0, dl0n, &
-                              ck0, allhc0)
-          lload0 = .true.
-        end if
-        call this%xt3d_load(nodes, m, nnbr1, inbr1, vc1, vn1, dl1, dl1n, &
-                            ck1, allhc1)
-        ! -- Compute areas.
-        if (this%inewton /= 0) then
-          ar01 = DONE
-          ar10 = DONE
         else
-          call this%xt3d_areas(nodes, n, m, jjs01, .false., ar01, ar10, hnew)
+          !
+          ! -- Load conductivity and connection info for cells 0 and 1.
+          if (.not. lload0) then
+            call this%xt3d_load(nodes, n, nnbr0, inbr0, vc0, vn0, dl0, dl0n, &
+                                ck0, allhc0)
+            lload0 = .true.
+          end if
+          call this%xt3d_load(nodes, m, nnbr1, inbr1, vc1, vn1, dl1, dl1n, &
+                              ck1, allhc1)
+          ! -- Compute areas.
+          if (this%inewton /= 0) then
+            ar01 = DONE
+            ar10 = DONE
+          else
+            call this%xt3d_areas(nodes, n, m, jjs01, .false., ar01, ar10, hnew)
+          end if
+          ! -- Compute "conductances" for interface between
+          !    cells 0 and 1.
+          call qconds(this%nbrmax, nnbr0, inbr0, il01, vc0, vn0, dl0, dl0n, &
+                      ck0, nnbr1, inbr1, il10, vc1, vn1, dl1, dl1n, ck1, ar01, &
+                      ar10, this%vcthresh, allhc0, allhc1, chat01, chati0, &
+                      chat1j)
+          ! -- Save the coefficients for reuse and for the flow calculation.
+          !    With Newton they are saved before the scaling by area below,
+          !    which xt3d_flowja repeats.
+          if (lsavechat) then
+            call this%xt3d_save_chat(ii01, nnbr0, nnbr1, chat01, chati0, &
+                                     chat1j)
+          end if
         end if
-        ! -- Compute "conductances" for interface between
-        !    cells 0 and 1.
-        call qconds(this%nbrmax, nnbr0, inbr0, il01, vc0, vn0, dl0, dl0n, ck0, &
-                    nnbr1, inbr1, il10, vc1, vn1, dl1, dl1n, ck1, ar01, ar10, &
-                    this%vcthresh, allhc0, allhc1, chat01, chati0, chat1j)
         ! -- If Newton, compute and save saturated flow, then scale
         !    conductance-like coefficients by the actual area for
         !    subsequent amat and rhs assembly.
@@ -504,13 +513,8 @@ contains
           call this%xt3d_areas(nodes, n, m, jjs01, .false., ar01, ar10, hnew, &
                                this%qsat(ii01))
           chat01 = chat01 * ar01
-          chati0 = chati0 * ar01
-          chat1j = chat1j * ar01
-        end if
-        !
-        ! -- Save the coefficients for the flow calculation
-        if (lsavechat) then
-          call this%xt3d_save_chat(ii01, nnbr0, nnbr1, chat01, chati0, chat1j)
+          chati0(1:nnbr0) = chati0(1:nnbr0) * ar01
+          chat1j(1:nnbr1) = chat1j(1:nnbr1) * ar01
         end if
         !
         call xt3d_assemble()
@@ -938,6 +942,13 @@ contains
         if (lusesaved) then
           call this%xt3d_load_inbr(m, nnbr1, inbr1)
           call this%xt3d_get_chat(ii01, nnbr0, nnbr1, chat01, chati0, chat1j)
+          ! -- With Newton, xt3d_fc saved the coefficients before scaling
+          !    them by the actual area; scale them the same way here.
+          if (this%inewton /= 0 .and. .not. lpc) then
+            chat01 = chat01 * ar01
+            chati0(1:nnbr0) = chati0(1:nnbr0) * ar01
+            chat1j(1:nnbr1) = chat1j(1:nnbr1) * ar01
+          end if
         else
           !
           ! -- Load conductivity and connection info for cells 0 and 1.
@@ -1235,9 +1246,8 @@ contains
     end if
     !
     ! -- Allocate the inputs saved to find the connections whose coefficients
-    !    can be reused in xt3d_fc. Only without Newton, where the
-    !    coefficients do not depend on head.
-    if (size(this%chatsv) > 0 .and. this%inewton == 0) then
+    !    can be reused in xt3d_fc.
+    if (size(this%chatsv) > 0) then
       call mem_allocate(this%cellinsv, 8, this%dis%nodes, 'CELLINSV', &
                         this%memoryPath)
       call mem_allocate(this%icellchg, this%dis%nodes, 'ICELLCHG', &
@@ -1734,6 +1744,8 @@ contains
   !!  - the ibound of the neighbors of n and m, and
   !!  - if nozee is false, the saturation of the horizontally connected
   !!    neighbors of n and m (through the connection vectors).
+  !! With Newton the saved coefficients are those before scaling by area, so
+  !! the saturation of n and m only matters through the connection vectors.
   !! A cell is marked in icondirty if any of these changed for its
   !! connections; connection n-m must be recomputed if n or m is marked.
   !<
@@ -1764,10 +1776,10 @@ contains
       ichg = 0
       if (any(cellin(1:6) /= this%cellinsv(1:6, n))) ichg = 1
       if (cellin(7) /= this%cellinsv(7, n)) then
-        if (this%nozee) then
-          ichg = max(ichg, 1)
-        else
+        if (.not. this%nozee) then
           ichg = 2
+        else if (this%inewton == 0) then
+          ichg = max(ichg, 1)
         end if
       end if
       if (cellin(8) /= this%cellinsv(8, n)) ichg = 3
