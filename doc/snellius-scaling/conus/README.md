@@ -43,6 +43,10 @@ rank holds 256/N whole models and the same number of cells.
   to upstream `develop` at `3895c4735` (2026-10-28), which includes the PTC fix
   #3092. Only `meson.build` (the minimum Meson version) and `environment.yml` differ.
 - The binary reports version `6.9.0.dev0`. The "6.8.2rc" in the module name is a label.
+- It predates the MpiRouter fix
+  [#3275](https://github.com/MODFLOW-USGS/modflow6/pull/3275), which in saltfingers3D
+  removed one late rank per flow assembly step. Here its cost is bounded by the MPI waits,
+  which are small: the median per rank is 4–24 s over a whole run (Fig. 4).
 
 **Placement.** One batch of jobs, run on Oct 29–30 2026, exclusive nodes, with the
 rankfiles from `run_examples_mr/hostfile`.
@@ -76,22 +80,25 @@ The swapped models are the same size to within 9 cells (043: 487,826, 048: 487,8
 `~/prjs0960/conus_swap/` on Snellius. In the figures these runs are the orange diamonds
 (Fig. 2: black).
 
-**Timing source.** The "Run" total of the MODFLOW 6 profiler in the rank-0 listing file.
-All 508 ranks of the original runs and all 240 ranks of the reruns terminated normally.
+**Timing source.** Wall times are the "Elapsed run time" in the rank-0 listing file, as
+for saltfingers3D. The breakdown (Fig. 4) and the time per inner iteration come from the
+MODFLOW 6 profiler, which measures CPU time and misses time a rank spends blocked in file
+access. At rank 0 that gap is 12–527 s per run (see [Caveats](#caveats)). All 508 ranks of
+the original runs and all 240 ranks of the reruns terminated normally.
 
-| N | nodes | run time | outer iterations | inner iterations | s per inner iteration | efficiency per node vs 16p | per inner iteration vs 16p |
+| N | nodes | wall time | outer iterations | inner iterations | s per inner iteration | efficiency per node vs 16p | per inner iteration vs 16p |
 |---|---|---|---|---|---|---|---|
-| 4 | 1 | 20.9 h | 347 | 9,140 | 6.59 | – | – |
-| 8 | 2 | 9.25 h | 342 | 9,111 | 2.85 | – | – |
-| 16 | 2 | 4.85 h | 365 | 9,364 | 1.455 | 100% | 100% |
-| 32 | 4 | 2.98 h | 409 | 12,504 | 0.692 | 81% | 105% |
-| 64 | 8 | 4,823 s | 379 | 10,201 | 0.370 | 90% | 98% |
-| 128 | 16 | 2,464 s | 375 | 10,786 | 0.182 | 89% | 100% |
-| 256 | 32 | 1,591 s | 496 | 13,746 | 0.093 | 69% | 98% |
-| **16, rule** | 2 | 4.48 h | **314** | **8,971** | 1.401 | 108% | 104% |
-| **32, rule** | 4 | 2.27 h | **322** | **8,687** | 0.726 | 107% | 100% |
-| **64, rule** | 8 | 4,267 s | **319** | **8,947** | 0.366 | 102% | 100% |
-| **128, rule** | 16 | 2,260 s | **323** | **9,725** | 0.179 | 96% | 102% |
+| 4 | 1 | 21.1 h | 347 | 9,140 | 6.59 | – | – |
+| 8 | 2 | 9.31 h | 342 | 9,111 | 2.85 | – | – |
+| 16 | 2 | 4.88 h | 365 | 9,364 | 1.455 | 100% | 100% |
+| 32 | 4 | 3.00 h | 409 | 12,504 | 0.692 | 81% | 105% |
+| 64 | 8 | 4,855 s | 379 | 10,201 | 0.370 | 90% | 98% |
+| 128 | 16 | 2,479 s | 375 | 10,786 | 0.182 | 89% | 100% |
+| 256 | 32 | 1,602 s | 496 | 13,746 | 0.093 | 69% | 98% |
+| **16, rule** | 2 | 4.56 h | **314** | **8,971** | 1.401 | 107% | 104% |
+| **32, rule** | 4 | 2.29 h | **322** | **8,687** | 0.726 | 106% | 100% |
+| **64, rule** | 8 | 4,326 s | **319** | **8,947** | 0.366 | 102% | 100% |
+| **128, rule** | 16 | 2,289 s | **323** | **9,725** | 0.179 | 96% | 102% |
 
 The efficiencies of the reruns are also relative to the *original* 16p run, which is
 why the 16p rerun comes out above 100%.
@@ -102,12 +109,12 @@ why the 16p rerun comes out above 100%.
 
 ![](figures/fig1_wall_time.png)
 
-- **Time falls from 20.9 h (4p, 1 node) to 4.85 h (16p, 2 nodes) to 26.5 min (256p, 32
+- **Time falls from 21.1 h (4p, 1 node) to 4.88 h (16p, 2 nodes) to 26.7 min (256p, 32
   nodes).** From 16p to 256p that is an 11.0× speedup on 16× the nodes.
 - **The curve isn't smooth.** 32p and 256p are slower than ideal, while 64p and 128p
   stay close to it. The iteration counts in Fig. 3 explain this; the hardware doesn't.
 - **With the partition rule, every N from 16p to 128p gets faster** (diamonds), and
-  the curve follows the ideal line: −7.5% at 16p, −24% at 32p, −11.5% at 64p and −8.3% at
+  the curve follows the ideal line: −6.6% at 16p, −23% at 32p, −10.9% at 64p and −7.7% at
   128p. Same nodes, same number of ranks, same cells per rank.
 
 ### [Fig. 2](figures/fig2_efficiency.png): efficiency per node relative to 16p
@@ -125,7 +132,7 @@ why the 16p rerun comes out above 100%.
   hardware account for very little.
 - **The reruns confirm this directly:** their efficiency per inner iteration is
   100–104% (open diamonds), as in the original runs, while wall-clock efficiency rises to
-  96–108%. Only the iteration count changed.
+  96–107%. Only the iteration count changed.
 
 ### [Fig. 3](figures/fig3_iterations.png): outer and inner iterations
 
@@ -200,16 +207,16 @@ processes.
     from outer iteration 230 (change about 1e-2) it enters the slow tail at cell
     344,000 and needs 180 more outer iterations. The rerun decays at a steady rate down
     to `OUTER_DVCLOSE` and finishes at outer iteration 322.
-  - Outer iterations: 409 → 322 (−21%). Inner iterations: 12,504 → 8,687 (−31%). Run
-    time: 10,723 s → 8,155 s (−24%).
+  - Outer iterations: 409 → 322 (−21%). Inner iterations: 12,504 → 8,687 (−31%). Wall
+    time: 10,789 s → 8,260 s (−23%).
 - **The rule at the other N:**
 
-  | N | outer | inner | run time | slowest cell at the end (rule partition) |
+  | N | outer | inner | wall time | slowest cell at the end (rule partition) |
   |---|---|---|---|---|
-  | 16 | 365 → 314 (−14%) | 9,364 → 8,971 (−4%) | 17,447 → 16,139 s (−7.5%) | `ngwm_079` cell 294,635, `ngwm_074` cell 7,431 |
-  | 32 | 409 → 322 (−21%) | 12,504 → 8,687 (−31%) | 10,723 → 8,155 s (−24%) | `ngwm_072` cell 392,848 |
-  | 64 | 379 → 319 (−16%) | 10,201 → 8,947 (−12%) | 4,823 → 4,267 s (−11.5%) | `ngwm_074` cell 7,431 |
-  | 128 | 375 → 323 (−14%) | 10,786 → 9,725 (−10%) | 2,464 → 2,260 s (−8.3%) | `ngwm_079` cell 294,635, `ngwm_074` cell 7,431 |
+  | 16 | 365 → 314 (−14%) | 9,364 → 8,971 (−4%) | 17,567 → 16,415 s (−6.6%) | `ngwm_079` cell 294,635, `ngwm_074` cell 7,431 |
+  | 32 | 409 → 322 (−21%) | 12,504 → 8,687 (−31%) | 10,789 → 8,260 s (−23%) | `ngwm_072` cell 392,848 |
+  | 64 | 379 → 319 (−16%) | 10,201 → 8,947 (−12%) | 4,855 → 4,326 s (−10.9%) | `ngwm_074` cell 7,431 |
+  | 128 | 375 → 323 (−14%) | 10,786 → 9,725 (−10%) | 2,479 → 2,289 s (−7.7%) | `ngwm_079` cell 294,635, `ngwm_074` cell 7,431 |
 
   - **All four reruns decay at a steady rate down to `OUTER_DVCLOSE`** (panel b, orange)
     and finish within 9 outer iterations of each other. None has the long flat tail of
@@ -231,8 +238,14 @@ processes.
   - For a production model that is run many times, one look at where the largest head
     change sits at the end of a run is enough to find such a boundary, and keeping
     those models together is cheap: here at most 3.7% more cross-rank connections.
-  - Not yet tested: whether a higher `INNER_MAXIMUM` or AMG makes the count independent
-    of the partition.
+- **A higher `INNER_MAXIMUM` doesn't help.** At 256p with the original partition, raising
+  it from 50 to 100 (job 29900322, Dec 1) cut the outer iterations from 495 to 385 but
+  raised the inner iterations from 13,742 to 17,612 (counted from the per-rank listings).
+  The run took 29:07 instead of 26:42.
+  - In the slow tail each linear solve stops on `INNER_DVCLOSE` (1e-5) or `INNER_RCLOSE`
+    (1000) after 6–14 iterations, not on the cap, so a higher cap can't remove the tail.
+  - Not yet tested: whether AMG or tighter inner tolerances make the count independent of
+    the partition.
 
 ### [Fig. 6](figures/fig6_drain_conductance.png): drain conductances
 
@@ -247,11 +260,12 @@ limits convergence at 32p.
 
 ![](figures/fig4_breakdown.png)
 
-- **The breakdown is almost the same at every N.**
-  - Linear solve: 78–81%.
+- **The breakdown is almost the same at every N** (shares of the wall time).
+  - Linear solve: 77.5–80.5%.
   - Formulate: 7–8%.
   - Initialize: 3.5–5%.
-  - Other, mostly PTC calculations, MPI waits and output: 8–9.5%.
+  - Other, mostly PTC calculations, MPI waits, output and time blocked in file access:
+    8.5–10%.
 - So no part of the run stops scaling within 4–256p. That's unlike saltfingers3D at
   2048p, where initialization and Formulate took over.
 - **Load balance is perfect.**
@@ -266,6 +280,8 @@ limits convergence at 32p.
 - **(a) Memory per rank.**
   - At 4p, each rank uses 41 GB, more than one 32 GB NUMA domain. From 8p on it fits:
     21 GB at 8p and about 1 GB at 256p.
+  - These are MODFLOW's own arrays. PETSc's matrix and ILUT copies come on top and are
+    not counted. In saltfingers3D they pushed the largest 8p rank over its domain.
   - Above about 32p, memory per rank falls more slowly than 1/N.
 - **(b) Total memory grows from 163 GB (4p) to 262 GB (256p).**
   - A fit over all 508 ranks gives 1.26 KB per cell + **93 KB per exchange connection
@@ -279,30 +295,32 @@ limits convergence at 32p.
 
 - **4p → 8p** doubles both the ranks and the nodes (4 per node in both). The time per
   inner iteration falls 2.31× (116%).
-  - Part of that is NUMA: 4p ranks need 41 GB, more than their 32 GB domain, so some of
-    their memory is non-local.
+  - 4p ranks need 41 GB, more than their 32 GB domain. In saltfingers3D, ranks that
+    overflow their domain are also slower per cell, but not because the memory is further
+    away: a control run with all memory in the neighbouring domain was under 1% slower.
+    The cause is not known.
 - **8p → 16p** runs on the same 2 nodes with twice the ranks per node. The time per
   inner iteration falls 1.96× (98%), so memory bandwidth isn't saturated at 8 ranks per
   node with this placement.
 
 ## Caveats
 
-- **One run per N**, so there's no estimate of run-to-run variation. For saltfingers3D
-  that variation was ≤ 1.7% up to 512p.
-- **These runs are from Oct 29–30.** The saltfingers3D reruns of Nov 27 showed slower
-  Formulate and Initialize than in July, with an unchanged linear solve (see the
-  saltfingers3D notes). The CONUS reruns of Nov 27–30 have Formulate and Initialize
-  within 1–4% of October (see below), so CONUS is hardly sensitive to that slowdown.
-- **The reruns are from Nov 27 (32p) and Nov 30 (16p, 64p, 128p)**, four weeks after
-  the originals, while the multi-node slowdown seen in saltfingers3D was present. CONUS
-  is barely affected:
+- **One run per N**, so there's no estimate of run-to-run variation. For saltfingers3D,
+  three runs per N differed by at most 2.4% up to 256p, 4% at 512p and 14% at 1024p.
+- **All runs read and write on the shared file system** (`/scratch-shared`, NetCDF
+  output). In saltfingers3D this slowed runs in late November: a rank blocked in file
+  access, and the others waited for it in the next MPI exchange.
+- **The originals are from Oct 29–30, the reruns from Nov 27 (32p) and Nov 30 (16p, 64p,
+  128p)**, while that slowdown was present. CONUS is barely affected:
+  - Time outside the profiler (wall time minus the profiler's total, rank 0) is 12–120 s
+    for the originals from 16p to 256p and 28–276 s for the reruns, under 2% of any run.
   - Formulate per outer iteration is within 1.5% of October at every N, and Initialize
     within 4.4%.
   - Rank 0 waits longer in `MPI_WaitAll`: 42–58 s per run against 3–9 s in October.
     That fits the slowdown, but it is under 2.5% of any run.
   - Time per inner iteration is within ±4% of October (32p: +5%, with 1% more
     cross-rank connections).
-  - So the run-time gains of the reruns are, if anything, slightly understated, and the
+  - So the reruns' wall-time gains are, if anything, slightly understated, and the
     iteration counts aren't affected.
 - All times are from rank 0. Given the balance above, other ranks differ by well under
   1%.
@@ -311,7 +329,7 @@ limits convergence at 32p.
 
 - Trace the memory overhead of about 93 KB per cross-rank exchange connection, which is
   shared with saltfingers3D.
-- Optional: an AMG preconditioner run (`PCTYPE=amg` in `slurm.batch`), or a higher
-  `INNER_MAXIMUM`, to see whether the growth in iterations and the partition sensitivity
-  disappear. This is also the only option at 256p, where each rank holds one model and
+- Optional: an AMG preconditioner run (`PCTYPE=amg` in `slurm.batch`), or tighter
+  `INNER_DVCLOSE` and `INNER_RCLOSE` at the original 32p partition, to see whether the
+  growth in iterations and the partition sensitivity disappear. This is also the only option at 256p, where each rank holds one model and
   the partition rule can't apply.

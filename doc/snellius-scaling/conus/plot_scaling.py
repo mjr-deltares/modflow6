@@ -5,12 +5,15 @@ memory summaries in the per-rank listing files, the HPC partition files and the
 model input), plus the reruns at 16, 32, 64 and 128 processes with a partition that
 keeps ngwm_043 on the rank of ngwm_049 (swap_*.csv) and the outer-iteration histories
 (outer_iterations.csv);
-writes ./data/derived_scaling.csv and the figures to ./figures.
+writes ./data/derived_scaling.csv and the figures to ./figures. Wall times are the
+"Elapsed run time" of the rank-0 listing; the profiler sections measure CPU time and
+miss time a rank spends blocked in file access.
 
 Run from anywhere:  pixi run python doc/snellius-scaling/conus/plot_scaling.py
 """
 
 import csv
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -64,6 +67,13 @@ def read_csv(name):
         return list(csv.DictReader(f))
 
 
+def elapsed(text):
+    """Wall time in seconds from the listing's "Elapsed run time"."""
+    unit = {"Days": 86400, "Hours": 3600, "Minutes": 60, "Seconds": 1}
+    parts = re.findall(r"([\d.]+) (Days|Hours|Minutes|Seconds)", text)
+    return sum(float(v) * unit[u] for v, u in parts)
+
+
 def log2_axis(ax, nprocs, rotate=False):
     ax.set_xscale("log", base=2)
     ax.xaxis.set_major_locator(FixedLocator(nprocs))
@@ -112,7 +122,7 @@ def r0(n, key):
     return ranks[n][0][key]
 
 
-run_s = {n: r0(n, "run_s") for n in NPROCS}
+run_s = {n: elapsed(runs[n]["elapsed"]) for n in NPROCS}  # wall time
 outer = {n: int(runs[n]["outer"]) for n in NPROCS}
 inner = {n: int(runs[n]["inner"]) for n in NPROCS}
 nodes = {n: int(runs[n]["nodes"]) for n in NPROCS}
@@ -127,7 +137,7 @@ for r in read_csv("swap_ranks.csv"):
 swap_part = defaultdict(dict)
 for r in read_csv("swap_partitions.csv"):
     swap_part[int(r["nproc"])][r["model"]] = int(r["rank"])
-sw_run = {n: swap_ranks[n][0]["run_s"] for n in SWN}
+sw_run = {n: elapsed(swap_runs[n]["elapsed"]) for n in SWN}
 sw_outer = {n: int(swap_runs[n]["outer"]) for n in SWN}
 sw_inner = {n: int(swap_runs[n]["inner"]) for n in SWN}
 sw_t_it = {n: swap_ranks[n][0]["linsolve_s"] / sw_inner[n] for n in SWN}
@@ -183,7 +193,7 @@ with open(DATA / "derived_scaling.csv", "w", newline="") as f:
             "nproc",
             "nodes",
             "ranks_per_node",
-            "run_s",
+            "elapsed_s",
             "outer",
             "inner",
             "linsolve_s_per_inner",
@@ -402,7 +412,7 @@ ax.set_ylabel("share of wall-clock time (rank 0)")
 ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
 ax.set_ylim(0, 1)
 ax.grid(axis="x", visible=False)
-ax.set_title("Where the time goes (rank-0 profiler)")
+ax.set_title("Where the time goes (rank 0)")
 ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
 save(fig, "fig4_breakdown")
 
