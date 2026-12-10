@@ -2757,6 +2757,10 @@ contains
     real(DP) :: dz
     real(DP) :: axy
     real(DP) :: ayx
+    real(DP) :: fattx
+    real(DP) :: fatty
+    real(DP), parameter :: afade = 1.0d-3 !< alignment where faces fade out
+    real(DP), parameter :: aatt = 1.0d-1 !< alignment where directions fade out
     logical :: nozee = .true.
     type(SpdisWorkArrayType), pointer :: swa => null() !< pointer to spdis work arrays structure
     !
@@ -2918,6 +2922,10 @@ contains
       do ic = 1, nc
         swa%wix(ic) = (dsumx - swa%wix(ic)) * abs(swa%nix(ic))
         swa%wiy(ic) = (dsumy - swa%wiy(ic)) * abs(swa%niy(ic))
+        ! -- fade out faces that are almost perpendicular to the direction,
+        !    so that their weight goes to zero faster than their alignment
+        swa%wix(ic) = swa%wix(ic) * min(DONE, abs(swa%nix(ic)) / afade)**2
+        swa%wiy(ic) = swa%wiy(ic) * min(DONE, abs(swa%niy(ic)) / afade)**2
       end do
       !
       ! -- compute B weights
@@ -2933,9 +2941,18 @@ contains
       if (dsumy > DZERO) dsumy = DONE / dsumy
       axy = DZERO
       ayx = DZERO
+      ! -- attenuate a direction in which no face is well aligned, so that
+      !    the estimate goes to zero instead of growing like one over the
+      !    alignment of the best face
+      fattx = DONE
+      fatty = DONE
+      if (nc > 0) then
+        fattx = min(DONE, maxval(abs(swa%nix(1:nc))) / aatt)**2
+        fatty = min(DONE, maxval(abs(swa%niy(1:nc))) / aatt)**2
+      end if
       do ic = 1, nc
-        swa%bix(ic) = swa%bix(ic) * dsumx
-        swa%biy(ic) = swa%biy(ic) * dsumy
+        swa%bix(ic) = swa%bix(ic) * dsumx * fattx
+        swa%biy(ic) = swa%biy(ic) * dsumy * fatty
         axy = axy + swa%bix(ic) * swa%niy(ic)
         ayx = ayx + swa%biy(ic) * swa%nix(ic)
       end do
