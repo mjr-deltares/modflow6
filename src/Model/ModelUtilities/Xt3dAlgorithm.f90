@@ -415,6 +415,7 @@ contains
     real(DP) :: fatten
     real(DP), dimension(nnbrmx) :: omwt
     real(DP), parameter :: afade = 1d-3 !< alignment where weights fade out
+    real(DP), parameter :: aatt = 1d-1 !< alignment where directions fade out
     !
     ! -- Set the perpendicular direction of secondary interest.
     nde2 = 5 - nde1
@@ -484,6 +485,16 @@ contains
       acd = acd + bd(il) * vccde(il, 1)
       aed = aed + bd(il) * vccde(il, nde2)
     end do
+    !
+    ! -- Attenuate a direction in which no connection is well aligned, so
+    !    that the estimate goes to zero instead of growing like one over the
+    !    alignment of the best connection.
+    if (vcmx .lt. aatt) then
+      fatten = (vcmx / aatt)**2
+      acd = acd * fatten
+      aed = aed * fatten
+      bd = bd * fatten
+    end if
     !
     ! -- Apply attenuation function to acd, aed, and bd.
     if (vcmx .lt. vcthresh) then

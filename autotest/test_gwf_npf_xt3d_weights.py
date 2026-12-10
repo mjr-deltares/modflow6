@@ -1,21 +1,31 @@
 """
 Test that XT3D Picard iterations converge with ANGLE2 and ANGLE3 in
-convertible top-layer cells.
+convertible cells.
 
 With ANGLE2 given, the centres of convertible cells sit halfway up their
 saturated thickness, so the connections between horizontal neighbours point
 up or down by a tiny amount that changes sign with the curvature of the water
-table.  A top-layer cell has only one vertical neighbour, and without a guard
-the weighting of the neighbours in XT3D gives these nearly horizontal
-connections a weight of order one in the estimate of the vertical gradient.
-The coefficients then jump when the curvature changes sign, and in this
-model the outer iterations of one time step end in an oscillation between
-two heads that never meets the closure criterion.
+table.  XT3D estimates the vertical gradient at a face from the neighbouring
+connections, weighted by how well they point in the vertical direction.
 
-The model has a uniform anisotropic aquifer with a block of higher
-conductivity (TVK from period 2 on), a convertible western part of the top
-layer, and recharge that doubles in period 3.  The simulation must converge
-in every time step, and the budget must close.
+Case "xt3dwts_pic": a top-layer cell has only one vertical neighbour, and
+without a guard the weighting gives the nearly horizontal connections a
+weight of order one in the estimate of the vertical gradient.  The
+coefficients then jump when the curvature changes sign, and in this model
+the outer iterations of one time step end in an oscillation between two
+heads that never meets the closure criterion.  The model has a uniform
+anisotropic aquifer with a block of higher conductivity (TVK from period 2
+on), a convertible western part of the top layer, and recharge that doubles
+in period 3.
+
+Case "xt3dwts_1lay": a cross-section with a single convertible layer, so no
+cell has a vertical neighbour and the vertical gradient rests entirely on
+the nearly horizontal connections.  Without a guard their weights grow like
+one over their alignment.  Recharge on the western half only makes the
+curvature of the water table change sign, and the outer iterations do not
+converge.
+
+The simulations must converge in every time step, and the budget must close.
 """
 
 from pathlib import Path
@@ -25,8 +35,10 @@ import numpy as np
 import pytest
 from framework import TestFramework
 
-cases = ["xt3dwts_pic"]
+cases = ["xt3dwts_pic", "xt3dwts_1lay"]
+dvclose = 1e-9
 
+# case xt3dwts_pic
 nlay, nrow, ncol = 3, 12, 12
 delr = delc = 100.0
 top = 50.0
@@ -40,17 +52,15 @@ tvk_block = [(k, i, j) for k in range(nlay) for i in range(3, 9) for j in range(
 tvk_k11, tvk_k22, tvk_k33 = 50.0, 5.0, 2.0
 # (period length, number of time steps, steady state)
 periods = [(1.0, 1, True), (1.0, 1, True), (20.0, 4, False), (50.0, 4, False)]
-dvclose = 1e-9
+
+# case xt3dwts_1lay: one row, one layer, K11 axis tilted in the x-z plane
+xs_length = 1000.0
+xs_ncol = 20
+xs_angle2 = 20.0
+xs_recharge = 4.0e-4
 
 
-def build_models(idx, test):
-    name = cases[idx]
-    sim = flopy.mf6.MFSimulation(sim_name=name, sim_ws=test.workspace, exe_name="mf6")
-    flopy.mf6.ModflowTdis(
-        sim,
-        nper=len(periods),
-        perioddata=[(perlen, nstp, 1.0) for perlen, nstp, _ in periods],
-    )
+def add_ims(sim):
     flopy.mf6.ModflowIms(
         sim,
         print_option="SUMMARY",
@@ -61,6 +71,15 @@ def build_models(idx, test):
         rcloserecord=[1e-6, "STRICT"],
         linear_acceleration="BICGSTAB",
     )
+
+
+def build_reproducer(sim, name):
+    flopy.mf6.ModflowTdis(
+        sim,
+        nper=len(periods),
+        perioddata=[(perlen, nstp, 1.0) for perlen, nstp, _ in periods],
+    )
+    add_ims(sim)
     gwf = flopy.mf6.ModflowGwf(sim, modelname=name)
     flopy.mf6.ModflowGwfdis(
         gwf,
@@ -108,6 +127,51 @@ def build_models(idx, test):
         gwf, recharge={i: recharge * m for i, m in enumerate(rch_mult)}
     )
     flopy.mf6.ModflowGwfoc(gwf, printrecord=[("BUDGET", "ALL")])
+
+
+def build_cross_section(sim, name):
+    flopy.mf6.ModflowTdis(sim)
+    add_ims(sim)
+    gwf = flopy.mf6.ModflowGwf(sim, modelname=name)
+    dx = xs_length / xs_ncol
+    flopy.mf6.ModflowGwfdis(
+        gwf,
+        nlay=1,
+        nrow=1,
+        ncol=xs_ncol,
+        delr=dx,
+        delc=10.0,
+        top=top,
+        botm=0.0,
+        nogrb=True,
+    )
+    flopy.mf6.ModflowGwfic(gwf, strt=h_west)
+    flopy.mf6.ModflowGwfnpf(
+        gwf,
+        icelltype=1,
+        k=k11,
+        k22=k22,
+        k33=k33,
+        angle1=0.0,
+        angle2=xs_angle2,
+        angle3=0.0,
+        xt3doptions=True,
+    )
+    chd = [[(0, 0, 0), h_west], [(0, 0, xs_ncol - 1), h_east]]
+    flopy.mf6.ModflowGwfchd(gwf, stress_period_data=chd)
+    xc = (np.arange(xs_ncol) + 0.5) * dx
+    rch = np.where(xc < xs_length / 2, xs_recharge, 0.0).reshape(1, xs_ncol)
+    flopy.mf6.ModflowGwfrcha(gwf, recharge=rch)
+    flopy.mf6.ModflowGwfoc(gwf, printrecord=[("BUDGET", "ALL")])
+
+
+def build_models(idx, test):
+    name = cases[idx]
+    sim = flopy.mf6.MFSimulation(sim_name=name, sim_ws=test.workspace, exe_name="mf6")
+    if name == "xt3dwts_pic":
+        build_reproducer(sim, name)
+    else:
+        build_cross_section(sim, name)
     return sim, None
 
 
@@ -122,7 +186,7 @@ def check_output(idx, test):
         for line in lst.splitlines()
         if "PERCENT DISCREPANCY" in line
     ]
-    nstep = sum(nstp for _, nstp, _ in periods)
+    nstep = sum(nstp for _, nstp, _ in periods) if name == "xt3dwts_pic" else 1
     assert len(disc) == nstep, "budget not found for every time step"
     assert max(disc) < 1e-3, f"budget discrepancy {disc}"
 
