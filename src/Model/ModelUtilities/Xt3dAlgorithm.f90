@@ -414,6 +414,7 @@ contains
     real(DP) :: oodsum
     real(DP) :: fatten
     real(DP), dimension(nnbrmx) :: omwt
+    real(DP), parameter :: afade = 1d-3 !< alignment where weights fade out
     !
     ! -- Set the perpendicular direction of secondary interest.
     nde2 = 5 - nde1
@@ -449,6 +450,11 @@ contains
       if ((il .eq. il01) .or. (inbr(il) .eq. 0)) cycle
       fact = dsum - omwt(il)
       omwt(il) = fact * dabs(vccde(il, nde1))
+      ! -- Fade out connections that are almost perpendicular to the
+      !    direction, so that their weight goes to zero faster than their
+      !    alignment (with a single well-aligned connection the factor above
+      !    does not ensure this).
+      omwt(il) = omwt(il) * min(1d0, dabs(vccde(il, nde1)) / afade)**2
     end do
     !
     ! -- Compute "b" weights.
