@@ -15,6 +15,7 @@ module GwfNpfModule
   use GwfIcModule, only: GwfIcType
   use GwfVscModule, only: GwfVscType
   use Xt3dModule, only: Xt3dType
+  use Xt3dAlgorithmModule, only: DALIGNFADE, DALIGNATTEN
   use SpdisWorkArrayModule, only: SpdisWorkArrayType
   use TvkModule, only: TvkType, tvk_cr
   use MemoryManagerModule, only: mem_allocate, mem_reallocate, &
@@ -2759,8 +2760,6 @@ contains
     real(DP) :: ayx
     real(DP) :: fattx
     real(DP) :: fatty
-    real(DP), parameter :: afade = 1.0d-3 !< alignment where faces fade out
-    real(DP), parameter :: aatt = 1.0d-1 !< alignment where directions fade out
     logical :: nozee = .true.
     type(SpdisWorkArrayType), pointer :: swa => null() !< pointer to spdis work arrays structure
     !
@@ -2924,8 +2923,8 @@ contains
         swa%wiy(ic) = (dsumy - swa%wiy(ic)) * abs(swa%niy(ic))
         ! -- fade out faces that are almost perpendicular to the direction,
         !    so that their weight goes to zero faster than their alignment
-        swa%wix(ic) = swa%wix(ic) * min(DONE, abs(swa%nix(ic)) / afade)**2
-        swa%wiy(ic) = swa%wiy(ic) * min(DONE, abs(swa%niy(ic)) / afade)**2
+        swa%wix(ic) = swa%wix(ic) * min(DONE, abs(swa%nix(ic)) / DALIGNFADE)**2
+        swa%wiy(ic) = swa%wiy(ic) * min(DONE, abs(swa%niy(ic)) / DALIGNFADE)**2
       end do
       !
       ! -- compute B weights
@@ -2947,8 +2946,8 @@ contains
       fattx = DONE
       fatty = DONE
       if (nc > 0) then
-        fattx = min(DONE, maxval(abs(swa%nix(1:nc))) / aatt)**2
-        fatty = min(DONE, maxval(abs(swa%niy(1:nc))) / aatt)**2
+        fattx = min(DONE, maxval(abs(swa%nix(1:nc))) / DALIGNATTEN)**2
+        fatty = min(DONE, maxval(abs(swa%niy(1:nc))) / DALIGNATTEN)**2
       end if
       do ic = 1, nc
         swa%bix(ic) = swa%bix(ic) * dsumx * fattx

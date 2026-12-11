@@ -5,6 +5,7 @@ module Xt3dModule
   use BaseDisModule, only: DisBaseType
   use MemoryHelperModule, only: create_mem_path
   use MatrixBaseModule
+  use Xt3dAlgorithmModule, only: DALIGNATTEN
   implicit none
 
   public Xt3dType
@@ -1054,7 +1055,7 @@ contains
     this%inewton = 0
     this%numextnbrs = 0
     this%nozee = .false.
-    this%vcthresh = 1.d-10
+    this%vcthresh = DALIGNATTEN
     this%lamatsaved = .false.
     this%ldispersion = .false.
   end subroutine allocate_scalars

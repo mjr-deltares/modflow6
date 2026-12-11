@@ -7,6 +7,16 @@ module Xt3dAlgorithmModule
   use ConstantsModule, only: DPREC, DONE
   implicit none
 
+  ! -- Alignment thresholds for the omega weights. The alignment of a
+  !    connection with a direction is the cosine of the angle between them.
+  !    A connection whose alignment c is below DALIGNFADE has its weight
+  !    scaled by (c / DALIGNFADE)**2, so it goes to zero faster than c.
+  !    A direction whose best-aligned connection has alignment c below
+  !    DALIGNATTEN has its estimate scaled by (c / DALIGNATTEN)**2, so it
+  !    goes to zero instead of growing like 1 / c.
+  real(DP), parameter :: DALIGNFADE = 1.0d-3 !< alignment where weights fade out
+  real(DP), parameter :: DALIGNATTEN = 1.0d-1 !< alignment where directions fade out
+
 contains
 
   !> @brief Compute the "conductances" in the normal-flux expression for an
@@ -414,8 +424,6 @@ contains
     real(DP) :: oodsum
     real(DP) :: fatten
     real(DP), dimension(nnbrmx) :: omwt
-    real(DP), parameter :: afade = 1d-3 !< alignment where weights fade out
-    real(DP), parameter :: aatt = 1d-1 !< alignment where directions fade out
     !
     ! -- Set the perpendicular direction of secondary interest.
     nde2 = 5 - nde1
@@ -455,7 +463,7 @@ contains
       !    direction, so that their weight goes to zero faster than their
       !    alignment (with a single well-aligned connection the factor above
       !    does not ensure this).
-      omwt(il) = omwt(il) * min(1d0, dabs(vccde(il, nde1)) / afade)**2
+      omwt(il) = omwt(il) * min(1d0, dabs(vccde(il, nde1)) / DALIGNFADE)**2
     end do
     !
     ! -- Compute "b" weights.
@@ -489,16 +497,8 @@ contains
     ! -- Attenuate a direction in which no connection is well aligned, so
     !    that the estimate goes to zero instead of growing like one over the
     !    alignment of the best connection.
-    if (vcmx .lt. aatt) then
-      fatten = (vcmx / aatt)**2
-      acd = acd * fatten
-      aed = aed * fatten
-      bd = bd * fatten
-    end if
-    !
-    ! -- Apply attenuation function to acd, aed, and bd.
     if (vcmx .lt. vcthresh) then
-      fatten = vcmx / vcthresh
+      fatten = (vcmx / vcthresh)**2
       acd = acd * fatten
       aed = aed * fatten
       bd = bd * fatten
