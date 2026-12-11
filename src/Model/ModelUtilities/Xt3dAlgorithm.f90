@@ -56,7 +56,7 @@ contains
   !<
   subroutine qconds(nnbrmx, nnbr0, inbr0, il01, vc0, vn0, dl0, dl0n, ck0, &
                     nnbr1, inbr1, il10, vc1, vn1, dl1, dl1n, ck1, ar01, ar10, &
-                    vcthresh, allhc0, allhc1, chat01, chati0, chat1j)
+                    allhc0, allhc1, chat01, chati0, chat1j)
     ! -- dummy
     integer(I4B) :: nnbrmx
     integer(I4B) :: nnbr0
@@ -77,7 +77,6 @@ contains
     real(DP), dimension(3, 3) :: ck1
     real(DP) :: ar01
     real(DP) :: ar10
-    real(DP) :: vcthresh
     logical :: allhc0
     logical :: allhc1
     real(DP) :: chat01
@@ -112,10 +111,10 @@ contains
     else
       ! -- Compute contributions from cell 0.
       call abhats(nnbrmx, nnbr0, inbr0, il01, vc0, vn0, dl0, dl0n, ck0, &
-                  vcthresh, allhc0, ar01, ahat0, bhat0)
+                  allhc0, ar01, ahat0, bhat0)
       ! -- Compute contributions from cell 1.
       call abhats(nnbrmx, nnbr1, inbr1, il10, vc1, vn1, dl1, dl1n, ck1, &
-                  vcthresh, allhc1, ar10, ahat1, bhat1)
+                  allhc1, ar10, ahat1, bhat1)
       ! -- Compute "conductances" based on the two flux estimates.
       denom = (ahat0 + ahat1)
       if (abs(denom) > DPREC) then
@@ -135,7 +134,7 @@ contains
   !> @brief Compute "ahat" and "bhat" coefficients for one side of an interface
   !<
   subroutine abhats(nnbrmx, nnbr, inbr, il01, vc, vn, dl0, dln, ck, &
-                    vcthresh, allhc, ar01, ahat, bhat)
+                    allhc, ar01, ahat, bhat)
     ! -- dummy
     integer(I4B) :: nnbrmx
     integer(I4B) :: nnbr
@@ -146,7 +145,6 @@ contains
     real(DP), dimension(nnbrmx) :: dl0
     real(DP), dimension(nnbrmx) :: dln
     real(DP), dimension(3, 3) :: ck
-    real(DP) :: vcthresh
     logical :: allhc
     real(DP) :: ar01
     real(DP) :: ahat
@@ -202,7 +200,7 @@ contains
       !
       ! -- Get "a" and "b" weights for first perpendicular direction.
       call abwts(nnbrmx, nnbr, inbr, il01, 2, vccde, &
-                 vcthresh, dl0, dln, acd, add, aed, bd)
+                 dl0, dln, acd, add, aed, bd)
       !
       ! -- If all neighboring connections are user-designated as horizontal, or
       !    if none have a non-negligible component in the second perpendicular
@@ -226,7 +224,7 @@ contains
         end do
         if (iscomp) then
           call abwts(nnbrmx, nnbr, inbr, il01, 3, vccde, &
-                     vcthresh, dl0, dln, ace, aee, ade, be)
+                     dl0, dln, ace, aee, ade, be)
         else
           ace = 0d0
           aee = 1d0
@@ -397,7 +395,7 @@ contains
   !! acd = "a" weight that goes on the right-hand side of the 2x2 problem.
   !<
   subroutine abwts(nnbrmx, nnbr, inbr, il01, nde1, vccde, &
-                   vcthresh, dl0, dln, acd, add, aed, bd)
+                   dl0, dln, acd, add, aed, bd)
     ! -- dummy
     integer(I4B) :: nnbrmx
     integer(I4B) :: nnbr
@@ -405,7 +403,6 @@ contains
     integer(I4B) :: il01
     integer(I4B) :: nde1
     real(DP), dimension(nnbrmx, 3) :: vccde
-    real(DP) :: vcthresh
     real(DP), dimension(nnbrmx) :: dl0
     real(DP), dimension(nnbrmx) :: dln
     real(DP) :: acd
@@ -497,8 +494,8 @@ contains
     ! -- Attenuate a direction in which no connection is well aligned, so
     !    that the estimate goes to zero instead of growing like one over the
     !    alignment of the best connection.
-    if (vcmx .lt. vcthresh) then
-      fatten = (vcmx / vcthresh)**2
+    if (vcmx .lt. DALIGNATTEN) then
+      fatten = (vcmx / DALIGNATTEN)**2
       acd = acd * fatten
       aed = aed * fatten
       bd = bd * fatten

@@ -5,7 +5,6 @@ module Xt3dModule
   use BaseDisModule, only: DisBaseType
   use MemoryHelperModule, only: create_mem_path
   use MatrixBaseModule
-  use Xt3dAlgorithmModule, only: DALIGNATTEN
   implicit none
 
   public Xt3dType
@@ -26,7 +25,6 @@ module Xt3dModule
     integer(I4B), pointer :: numextnbrs => null() !< dimension of jax array
     integer(I4B), pointer :: ixt3d => null() !< xt3d flag (0 is off, 1 is lhs, 2 is rhs)
     logical, pointer :: nozee => null() !< nozee flag
-    real(DP), pointer :: vcthresh => null() !< attenuation function threshold
     real(DP), dimension(:, :), pointer, contiguous :: rmatck => null() !< rotation matrix for the conductivity tensor
     real(DP), dimension(:), pointer, contiguous :: qsat => null() !< saturated flow saved for Newton
     integer(I4B), pointer :: nbrmax => null() !< maximum number of neighbors for any cell
@@ -448,7 +446,7 @@ contains
         !    cells 0 and 1.
         call qconds(this%nbrmax, nnbr0, inbr0, il01, vc0, vn0, dl0, dl0n, ck0, &
                     nnbr1, inbr1, il10, vc1, vn1, dl1, dl1n, ck1, ar01, ar10, &
-                    this%vcthresh, allhc0, allhc1, chat01, chati0, chat1j)
+                    allhc0, allhc1, chat01, chati0, chat1j)
         ! -- If Newton, compute and save saturated flow, then scale
         !    conductance-like coefficients by the actual area for
         !    subsequent amat and rhs assembly.
@@ -559,7 +557,7 @@ contains
         ! -- cells 0 and 1.
         call qconds(this%nbrmax, nnbr0, inbr0, il01, vc0, vn0, dl0, dl0n, ck0, &
                     nnbr1, inbr1, il10, vc1, vn1, dl1, dl1n, ck1, ar01, ar10, &
-                    this%vcthresh, allhc0, allhc1, chat01, chati0, chat1j)
+                    allhc0, allhc1, chat01, chati0, chat1j)
         ! -- Contribute to rows for cells 0 and 1.
         this%amatpc(ii00) = this%amatpc(ii00) - chat01
         this%amatpc(ii01) = this%amatpc(ii01) + chat01
@@ -638,7 +636,7 @@ contains
     !    cells 0 and 1.
     call qconds(this%nbrmax, nnbr0, inbr0, il01, vc0, vn0, dl0, dl0n, &
                 ck0, nnbr1, inbr1, il10, vc1, vn1, dl1, dl1n, ck1, ar01, ar10, &
-                this%vcthresh, allhc0, allhc1, chat01, chati0, chat1j)
+                allhc0, allhc1, chat01, chati0, chat1j)
     !
     ! -- Apply scale factor to compute "conductances" for hfb correction
     if (condhfb > DZERO) then
@@ -868,7 +866,7 @@ contains
         !    cells 0 and 1.
         call qconds(this%nbrmax, nnbr0, inbr0, il01, vc0, vn0, dl0, dl0n, ck0, &
                     nnbr1, inbr1, il10, vc1, vn1, dl1, dl1n, ck1, ar01, ar10, &
-                    this%vcthresh, allhc0, allhc1, chat01, chati0, chat1j)
+                    allhc0, allhc1, chat01, chati0, chat1j)
         !
         ! -- Contribution to flow from primary connection.
         qnm = chat01 * (hnew(m) - hnew(n))
@@ -955,7 +953,7 @@ contains
     !    cells 0 and 1.
     call qconds(this%nbrmax, nnbr0, inbr0, il01, vc0, vn0, dl0, dl0n, &
                 ck0, nnbr1, inbr1, il10, vc1, vn1, dl1, dl1n, ck1, ar01, ar10, &
-                this%vcthresh, allhc0, allhc1, chat01, chati0, chat1j)
+                allhc0, allhc1, chat01, chati0, chat1j)
     !
     ! -- Apply scale factor to compute "conductances" for hfb correction
     if (condhfb > DZERO) then
@@ -1021,7 +1019,6 @@ contains
     call mem_deallocate(this%inewton)
     call mem_deallocate(this%numextnbrs)
     call mem_deallocate(this%nozee)
-    call mem_deallocate(this%vcthresh)
     call mem_deallocate(this%lamatsaved)
     call mem_deallocate(this%nbrmax)
     call mem_deallocate(this%ldispersion)
@@ -1043,7 +1040,6 @@ contains
     call mem_allocate(this%inewton, 'INEWTON', this%memoryPath)
     call mem_allocate(this%numextnbrs, 'NUMEXTNBRS', this%memoryPath)
     call mem_allocate(this%nozee, 'NOZEE', this%memoryPath)
-    call mem_allocate(this%vcthresh, 'VCTHRESH', this%memoryPath)
     call mem_allocate(this%lamatsaved, 'LAMATSAVED', this%memoryPath)
     call mem_allocate(this%ldispersion, 'LDISPERSION', this%memoryPath)
     !
@@ -1055,7 +1051,6 @@ contains
     this%inewton = 0
     this%numextnbrs = 0
     this%nozee = .false.
-    this%vcthresh = DALIGNATTEN
     this%lamatsaved = .false.
     this%ldispersion = .false.
   end subroutine allocate_scalars
