@@ -14,6 +14,7 @@ module GwfGwfConnectionModule
   use GwfGwfExchangeModule, only: GwfExchangeType, GetGwfExchangeFromList, &
                                   CastAsGwfExchange
   use GwfNpfModule, only: GwfNpfType
+  use GwfNpfFormulationModule, only: XT3D_FLOW
   use BaseDisModule, only: DisBaseType
   use ConnectionsModule, only: ConnectionsType
   use CellWithNbrsModule, only: GlobalCellType
@@ -63,6 +64,7 @@ module GwfGwfConnectionModule
     procedure :: validateConnection
 
     ! local stuff
+    procedure, private :: maskStandardConnections
     procedure, private :: cfg_dist_vars
     procedure, private :: allocateScalars
     procedure, private :: setGridExtent
@@ -192,10 +194,47 @@ contains
     ! point X, RHS, IBOUND to connection
     call this%spatialcon_setmodelptrs()
 
+    ! leave connections that do not use xt3d to the owning model
+    call this%maskStandardConnections()
+
     ! connect interface model to spatial connection
     call this%spatialcon_connect()
 
   end subroutine gwfgwfcon_df
+
+  !> @brief Mask connections in the interface model that do not use xt3d in
+  !! the owning model
+  !!
+  !! These don't depend on cells in other models and are calculated by the
+  !! owning model. Must be called before the owner's connections are masked.
+  !<
+  subroutine maskStandardConnections(this)
+    class(GwfGwfConnectionType) :: this !< this connection
+    ! local
+    integer(I4B) :: n, m, ipos, iposLoc
+    type(ConnectionsType), pointer :: imCon !< interface model connections
+    type(GlobalCellType), dimension(:), pointer :: toGlobal !< map interface index to global cell
+
+    if (this%iXt3dOnExchange == 0 .or. this%gwfModel%npf%ixt3d == 0) return
+
+    imCon => this%gwfInterfaceModel%dis%con
+    toGlobal => this%ig_builder%idxToGlobal
+    do n = 1, imCon%nodes
+      if (.not. toGlobal(n)%v_model == this%owner) cycle
+      do ipos = imCon%ia(n) + 1, imCon%ia(n + 1) - 1
+        if (imCon%mask(ipos) < 1) cycle
+        m = imCon%ja(ipos)
+        if (.not. toGlobal(m)%v_model == this%owner) cycle
+        iposLoc = getCSRIndex(toGlobal(n)%index, toGlobal(m)%index, &
+                              this%gwfModel%ia, this%gwfModel%ja)
+        if (iposLoc == -1) cycle ! periodic boundary condition
+        if (this%gwfModel%npf%iformulation(iposLoc) /= XT3D_FLOW) then
+          call imCon%set_mask(ipos, 0)
+        end if
+      end do
+    end do
+
+  end subroutine maskStandardConnections
 
   !> @brief Configure distributed variables for this interface model
   !<

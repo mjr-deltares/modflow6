@@ -112,6 +112,7 @@ module GwfNpfModule
     integer(I4B), pointer :: kchangestp => null() !< last time step in which any node K (or K22, or K33) values were changed (0 if unchanged from start of simulation)
     integer(I4B), dimension(:), pointer, contiguous :: nodekchange => null() ! grid array of flags indicating for each node whether its K (or K22, or K33) value changed (1) at (kchangeper, kchangestp) or not (0)
     !
+    integer(I4B), dimension(:), pointer, contiguous :: ixt3dcell => null() !< nonzero for cells that use xt3d for their connections
     integer(I4B), dimension(:), pointer, contiguous :: iformulation => null() !< active formulation for the connection (size: nja)
     type(GwfNpfFormContainerType), dimension(MAX_EXT_FLOW_FORMS), private :: &
       flow_formulations !< alternative flow calculations by extension
@@ -150,7 +151,7 @@ module GwfNpfModule
     procedure, private :: wdmsg => sgwf_npf_wdmsg
     procedure, private :: store_original_k_arrays
     procedure, private :: allocate_arrays
-    procedure, private :: init_xt3d_formulation
+    procedure, private :: assign_xt3d_connections
     procedure, private :: source_options
     procedure, private :: source_griddata
     procedure, private :: log_options
@@ -164,6 +165,7 @@ module GwfNpfModule
     procedure, private :: fn_default_flow
     procedure, private :: cq_default_flow
     procedure, private :: calc_condsat
+    procedure :: calc_cond
     procedure, private :: calc_initial_sat
     procedure, private :: calc_max_conns
     procedure, private :: prepare_edge_lookup
@@ -275,6 +277,9 @@ contains
     !
     call this%check_options()
     !
+    ! -- Assign connections to the xt3d flow formulation
+    if (this%ixt3d /= 0) call this%assign_xt3d_connections()
+    !
     ! -- Save pointer to xt3d object
     this%xt3d => xt3d
     if (this%ixt3d /= 0) xt3d%ixt3d = this%ixt3d
@@ -299,7 +304,9 @@ contains
     type(sparsematrix), intent(inout) :: sparse
     !
     ! -- Add extended neighbors (neighbors of neighbors)
-    if (this%ixt3d /= 0) call this%xt3d%xt3d_ac(moffset, sparse)
+    if (this%ixt3d /= 0) then
+      call this%xt3d%xt3d_ac(moffset, sparse, this%iformulation == XT3D_FLOW)
+    end if
   end subroutine npf_ac
 
   !> @brief Map connections and construct iax, jax, and idxglox
@@ -330,6 +337,7 @@ contains
     real(DP), dimension(:), pointer, contiguous, intent(inout) :: hnew !< pointer to model head array
     ! -- local
     integer(I4B) :: n
+    class(GwfNpfFormulationType), pointer :: form
     !
     ! -- Store pointers to arguments that were passed in
     this%ic => ic
@@ -405,7 +413,14 @@ contains
                              this%sat, this%ik22, this%k22, &
                              this%iangle1, this%iangle2, this%iangle3, &
                              this%angle1, this%angle2, this%angle3)
-      call this%init_xt3d_formulation()
+      !
+      ! -- create the xt3d flow formulation
+      allocate (this%xt3d_form)
+      call this%xt3d_form%ar(this%xt3d, this%dis, this%ibound, &
+                             this%icelltype, this%sat, this%iformulation, &
+                             this%inewton)
+      form => this%xt3d_form
+      call this%add_flow_formulation(form, XT3D_FLOW)
     end if
     !
     ! -- TVK
@@ -414,30 +429,27 @@ contains
     end if
   end subroutine npf_ar
 
-  !> @brief Create the xt3d flow formulation and assign the connections to it
+  !> @brief Assign connections to the xt3d flow formulation
   !!
-  !! The diagonal positions of iformulation keep the default formulation,
-  !! which calculates the cell saturation.
+  !! A connection uses xt3d if at least one of its cells is flagged. The
+  !! diagonal positions of iformulation keep the default formulation, which
+  !! calculates the cell saturation.
   !<
-  subroutine init_xt3d_formulation(this)
+  subroutine assign_xt3d_connections(this)
     ! -- dummy
     class(GwfNpftype) :: this
     ! -- local
-    integer(I4B) :: n, ipos
-    class(GwfNpfFormulationType), pointer :: form
+    integer(I4B) :: n, m, ipos
     !
     do n = 1, this%dis%nodes
       do ipos = this%dis%con%ia(n) + 1, this%dis%con%ia(n + 1) - 1
-        this%iformulation(ipos) = XT3D_FLOW
+        m = this%dis%con%ja(ipos)
+        if (this%ixt3dcell(n) /= 0 .or. this%ixt3dcell(m) /= 0) then
+          this%iformulation(ipos) = XT3D_FLOW
+        end if
       end do
     end do
-    !
-    allocate (this%xt3d_form)
-    call this%xt3d_form%ar(this%xt3d, this%dis, this%ibound, this%icelltype, &
-                           this%sat, this%iformulation, this%inewton)
-    form => this%xt3d_form
-    call this%add_flow_formulation(form, XT3D_FLOW)
-  end subroutine init_xt3d_formulation
+  end subroutine assign_xt3d_connections
 
   !> @brief Read and prepare method for package
   !!
@@ -499,22 +511,19 @@ contains
       call this%vsc%update_k_with_vsc()
     end if
     !
-    ! -- If any K values have changed, we need to update CONDSAT or XT3D arrays
+    ! -- If any K values have changed, we need to update CONDSAT and XT3D arrays
     if (this%kchangeper == kper .and. this%kchangestp == kstp) then
-      if (this%ixt3d == 0) then
-        !
-        ! -- Update the saturated conductance for all connections
-        ! -- of the affected nodes
-        do n = 1, this%dis%nodes
-          if (this%nodekchange(n) == 1) then
-            call this%calc_condsat(n, .false.)
-          end if
-        end do
-      else
-        !
-        ! -- Recompute XT3D coefficients for permanently confined connections
-        call this%xt3d_form%update_pc()
-      end if
+      !
+      ! -- Update the saturated conductance for all connections
+      ! -- of the affected nodes
+      do n = 1, this%dis%nodes
+        if (this%nodekchange(n) == 1) then
+          call this%calc_condsat(n, .false.)
+        end if
+      end do
+      !
+      ! -- Recompute XT3D coefficients for permanently confined connections
+      if (associated(this%xt3d_form)) call this%xt3d_form%update_pc()
     end if
   end subroutine npf_ad
 
@@ -654,31 +663,15 @@ contains
     integer(I4B), intent(in), dimension(:) :: idxglo !< lookup table from local ipos to global system
     real(DP), intent(inout), dimension(:) :: hnew !< new head values
     ! local
-    integer(I4B) :: idiag, ihc
+    integer(I4B) :: idiag
     integer(I4B) :: isymcon, idiagm
-    real(DP) :: hyn, hym
     real(DP) :: cond
-    real(DP) :: satn
-    real(DP) :: satm
 
-    ihc = this%dis%con%ihc(this%dis%con%jas(ipos))
-    hyn = this%hy_eff(n, m, ihc, ipos=ipos)
-    hym = this%hy_eff(m, n, ihc, ipos=ipos)
+    cond = this%calc_cond(n, m, hnew(n), hnew(m), ipos)
 
-    if (ihc == C3D_VERTICAL) then
-      ! Horizontal conductance
-      cond = vcond(this%ibound(n), this%ibound(m), &
-                   this%icelltype(n), this%icelltype(m), this%inewton, &
-                   this%ivarcv, this%idewatcv, &
-                   this%condsat(this%dis%con%jas(ipos)), hnew(n), hnew(m), &
-                   hyn, hym, &
-                   this%sat(n), this%sat(m), &
-                   this%dis%top(n), this%dis%top(m), &
-                   this%dis%bot(n), this%dis%bot(m), &
-                   this%dis%con%hwva(this%dis%con%jas(ipos)))
-
-      ! Vertical flow for perched conditions
-      if (this%iperched /= 0) then
+    ! Vertical flow for perched conditions
+    if (this%iperched /= 0) then
+      if (this%dis%con%ihc(this%dis%con%jas(ipos)) == C3D_VERTICAL) then
         if (this%icelltype(m) /= 0) then
           if (hnew(m) < this%dis%top(m)) then
 
@@ -697,27 +690,6 @@ contains
           end if
         end if
       end if
-    else
-      satn = this%sat(n)
-      satm = this%sat(m)
-      if (this%ihighcellsat /= 0) then
-        call this%highest_cell_saturation(n, m, &
-                                          hnew(n), hnew(m), &
-                                          satn, satm)
-      end if
-      ! Horizontal conductance
-      cond = hcond(this%ibound(n), this%ibound(m), &
-                   this%icelltype(n), this%icelltype(m), &
-                   this%inewton, &
-                   this%dis%con%ihc(this%dis%con%jas(ipos)), &
-                   this%icellavg, &
-                   this%condsat(this%dis%con%jas(ipos)), &
-                   hnew(n), hnew(m), satn, satm, hyn, hym, &
-                   this%dis%top(n), this%dis%top(m), &
-                   this%dis%bot(n), this%dis%bot(m), &
-                   this%dis%con%cl1(this%dis%con%jas(ipos)), &
-                   this%dis%con%cl2(this%dis%con%jas(ipos)), &
-                   this%dis%con%hwva(this%dis%con%jas(ipos)))
     end if
 
     ! Fill row n
@@ -1098,30 +1070,27 @@ contains
     end if
   end subroutine sgwf_npf_thksat
 
-  !> @brief Flow between two cells
+  !> @brief Conductance of a connection for the standard formulation
   !<
-  subroutine sgwf_npf_qcalc(this, n, m, hn, hm, icon, qnm)
+  function calc_cond(this, n, m, hn, hm, icon) result(condnm)
     ! -- dummy
     class(GwfNpfType) :: this
-    integer(I4B), intent(in) :: n
-    integer(I4B), intent(in) :: m
-    real(DP), intent(in) :: hn
-    real(DP), intent(in) :: hm
-    integer(I4B), intent(in) :: icon
-    real(DP), intent(inout) :: qnm
+    integer(I4B), intent(in) :: n !< node number n
+    integer(I4B), intent(in) :: m !< node number m
+    real(DP), intent(in) :: hn !< head of n
+    real(DP), intent(in) :: hm !< head of m
+    integer(I4B), intent(in) :: icon !< position of the connection n-m in ja
+    ! -- return
+    real(DP) :: condnm !< conductance
     ! -- local
     real(DP) :: hyn, hym
-    real(DP) :: condnm
-    real(DP) :: hntemp, hmtemp
     real(DP) :: satn, satm
     integer(I4B) :: ihc
     !
-    ! -- Initialize
     ihc = this%dis%con%ihc(this%dis%con%jas(icon))
     hyn = this%hy_eff(n, m, ihc, ipos=icon)
     hym = this%hy_eff(m, n, ihc, ipos=icon)
     !
-    ! -- Calculate conductance
     if (ihc == C3D_VERTICAL) then
       condnm = vcond(this%ibound(n), this%ibound(m), &
                      this%icelltype(n), this%icelltype(m), this%inewton, &
@@ -1138,12 +1107,9 @@ contains
       if (this%ihighcellsat /= 0) then
         call this%highest_cell_saturation(n, m, hn, hm, satn, satm)
       end if
-
       condnm = hcond(this%ibound(n), this%ibound(m), &
                      this%icelltype(n), this%icelltype(m), &
-                     this%inewton, &
-                     this%dis%con%ihc(this%dis%con%jas(icon)), &
-                     this%icellavg, &
+                     this%inewton, ihc, this%icellavg, &
                      this%condsat(this%dis%con%jas(icon)), &
                      hn, hm, satn, satm, hyn, hym, &
                      this%dis%top(n), this%dis%top(m), &
@@ -1152,6 +1118,25 @@ contains
                      this%dis%con%cl2(this%dis%con%jas(icon)), &
                      this%dis%con%hwva(this%dis%con%jas(icon)))
     end if
+  end function calc_cond
+
+  !> @brief Flow between two cells
+  !<
+  subroutine sgwf_npf_qcalc(this, n, m, hn, hm, icon, qnm)
+    ! -- dummy
+    class(GwfNpfType) :: this
+    integer(I4B), intent(in) :: n
+    integer(I4B), intent(in) :: m
+    real(DP), intent(in) :: hn
+    real(DP), intent(in) :: hm
+    integer(I4B), intent(in) :: icon
+    real(DP), intent(inout) :: qnm
+    ! -- local
+    real(DP) :: condnm
+    real(DP) :: hntemp, hmtemp
+    !
+    ! -- Calculate conductance
+    condnm = this%calc_cond(n, m, hn, hm, icon)
     !
     ! -- Initialize hntemp and hmtemp
     hntemp = hn
@@ -1341,6 +1326,7 @@ contains
     call mem_deallocate(this%edge_idxs)
     call mem_deallocate(this%spdis, 'SPDIS', this%memoryPath)
     call mem_deallocate(this%nodekchange)
+    call mem_deallocate(this%ixt3dcell)
     call mem_deallocate(this%iformulation)
     !
     ! -- deallocate the default conductance formulation
@@ -1533,6 +1519,12 @@ contains
     !
     call mem_allocate(this%iformulation, this%dis%con%nja, 'IFORM', &
                       this%memoryPath)
+    !
+    ! -- use xt3d for all cells unless ixt3dcell is read
+    call mem_allocate(this%ixt3dcell, ncells, 'IXT3DCELL', this%memoryPath)
+    do n = 1, ncells
+      this%ixt3dcell(n) = 1
+    end do
     !
     ! -- set to standard NPF flow
     do n = 1, size(this%iformulation)
@@ -1865,6 +1857,10 @@ contains
       write (this%iout, '(4x,a)') 'ANGLE3 set from input file'
     end if
     !
+    if (found%ixt3dcell) then
+      write (this%iout, '(4x,a)') 'IXT3DCELL set from input file'
+    end if
+    !
     write (this%iout, '(1x,a,/)') 'End Setting NPF Griddata'
   end subroutine log_griddata
 
@@ -1903,6 +1899,8 @@ contains
                        found%angle2)
     call mem_set_value(this%angle3, 'ANGLE3', this%input_mempath, map, &
                        found%angle3)
+    call mem_set_value(this%ixt3dcell, 'IXT3DCELL', this%input_mempath, map, &
+                       found%ixt3dcell)
     !
     ! -- ensure ICELLTYPE was found
     if (.not. found%icelltype) then
@@ -1913,6 +1911,13 @@ contains
     ! -- ensure K was found
     if (.not. found%k) then
       write (errmsg, '(a)') 'Error in GRIDDATA block: K not found.'
+      call store_error(errmsg)
+    end if
+    !
+    ! -- IXT3DCELL requires the XT3D option
+    if (found%ixt3dcell .and. this%ixt3d == 0) then
+      write (errmsg, '(a)') 'IXT3DCELL specified in the GRIDDATA block but '// &
+        'XT3D option not specified.'
       call store_error(errmsg)
     end if
     !
@@ -2123,7 +2128,7 @@ contains
   !! 1. convert cells to noflow when all transmissive parameters equal zero
   !! 2. perform initial wetting and drying
   !! 3. initialize cell saturation
-  !! 4. calculate saturated conductance (when not xt3d)
+  !! 4. calculate saturated conductance
   !! 5. If NEWTON under-relaxation, determine lower most node
   !<
   subroutine preprocess_input(this)
@@ -2269,18 +2274,12 @@ contains
       call store_error_filename(this%input_fname)
     end if
     !
-    ! -- Calculate condsat, but only if xt3d is not active.  If xt3d is
-    !    active, then condsat is allocated to size of zero.
-    if (this%ixt3d == 0) then
-      !
-      ! -- Calculate the saturated conductance for all connections assuming
-      !    that saturation is 1 (except for case where icelltype was entered
-      !    as a negative value and THCKSTRT option in effect)
-      do n = 1, this%dis%nodes
-        call this%calc_condsat(n, .true.)
-      end do
-      !
-    end if
+    ! -- Calculate the saturated conductance for all connections assuming
+    !    that saturation is 1 (except for case where icelltype was entered
+    !    as a negative value and THCKSTRT option in effect)
+    do n = 1, this%dis%nodes
+      call this%calc_condsat(n, .true.)
+    end do
     !
     ! -- Determine the lower most node
     if (this%igwfnewtonur /= 0) then

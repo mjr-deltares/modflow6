@@ -4,7 +4,8 @@ module GwfHfbModule
   use KindModule, only: DP, I4B
   use SimVariablesModule, only: errmsg
   use SimModule, only: store_error, count_errors, store_error_filename
-  use GwfNpfXt3dModule, only: Xt3dFlowFormulationType
+  use GwfNpfModule, only: GwfNpfType
+  use GwfNpfFormulationModule, only: XT3D_FLOW
   use GwfVscModule, only: GwfVscType
   use NumericalPackageModule, only: NumericalPackageType
   use BaseDisModule, only: DisBaseType
@@ -27,7 +28,7 @@ module GwfHfbModule
     real(DP), dimension(:), pointer, contiguous :: hydchr => null() !< hydraulic characteristic of the barrier
     real(DP), dimension(:), pointer, contiguous :: csatsav => null() !< value of condsat prior to hfb modification
     real(DP), dimension(:), pointer, contiguous :: condsav => null() !< saved conductance of combined npf and hfb
-    type(Xt3dFlowFormulationType), pointer :: xt3d_form => null() !< xt3d flow formulation of npf (null if xt3d is not used)
+    type(GwfNpfType), pointer :: npf => null() !< npf package
     !
     integer(I4B), dimension(:), pointer, contiguous :: ibound => null() !< pointer to model ibound
     integer(I4B), dimension(:), pointer, contiguous :: icelltype => null() !< pointer to model icelltype
@@ -91,14 +92,14 @@ contains
 
   !> @brief Allocate and read
   !<
-  subroutine hfb_ar(this, ibound, xt3d_form, dis, invsc, vsc)
+  subroutine hfb_ar(this, ibound, npf, dis, invsc, vsc)
     ! -- modules
     use MemoryManagerModule, only: mem_setptr
     use MemoryHelperModule, only: create_mem_path
     ! -- dummy
     class(GwfHfbType) :: this
     integer(I4B), dimension(:), pointer, contiguous :: ibound
-    type(Xt3dFlowFormulationType), pointer, intent(in) :: xt3d_form !< xt3d flow formulation (null if not used)
+    type(GwfNpfType), pointer, intent(in) :: npf !< npf package
     class(DisBaseType), pointer, intent(inout) :: dis !< discretization package
     integer(I4B), pointer :: invsc !< indicates if viscosity package is active
     type(GwfVscType), pointer, intent(in) :: vsc !< viscosity package
@@ -113,7 +114,7 @@ contains
     ! -- Set pointers
     this%dis => dis
     this%ibound => ibound
-    this%xt3d_form => xt3d_form
+    this%npf => npf
     !
     call mem_setptr(this%icelltype, 'ICELLTYPE', &
                     create_mem_path(this%name_model, 'NPF'))
@@ -170,7 +171,7 @@ contains
   !> @brief Fill matrix terms
   !!
   !! Fill amatsln for the following conditions:
-  !!   1. XT3D
+  !!   1. The connection uses XT3D
   !!     OR
   !!   2. Not Newton, and
   !!   3. Cell type n is convertible or cell type m is convertible
@@ -192,14 +193,16 @@ contains
     real(DP) :: cond, condhfb, aterm
     real(DP) :: fawidth, faheight, faarea
     real(DP) :: topn, topm, botn, botm
+    logical :: lmixed
     real(DP) :: viscratio
     !
     ! -- initialize variables
     viscratio = DONE
     !
-    if (associated(this%xt3d_form)) then
+    if (associated(this%npf%xt3d_form)) then
       !
       do ihfb = 1, this%nhfb
+        if (this%npf%iformulation(this%idxloc(ihfb)) /= XT3D_FLOW) cycle
         n = min(this%noden(ihfb), this%nodem(ihfb))
         m = max(this%noden(ihfb), this%nodem(ihfb))
         ! -- Skip if either cell is inactive.
@@ -243,77 +246,91 @@ contains
           condhfb = this%hydchr(ihfb)
         end if
         ! -- Make hfb corrections for xt3d
-        call this%xt3d_form%fc_hfb(matrix_sln, idxglo, rhs, hnew, n, m, &
-                                   condhfb)
+        call this%npf%xt3d_form%fc_hfb(matrix_sln, idxglo, rhs, hnew, &
+                                       n, m, condhfb)
       end do
-      !
-    else
-      !
-      ! -- For Newton, the effect of the barrier is included in condsat.
-      if (this%inewton == 0) then
-        do ihfb = 1, this%nhfb
-          ipos = this%idxloc(ihfb)
+    end if
+    !
+    ! -- For Newton, the effect of the barrier is included in condsat.
+    if (this%inewton == 0) then
+      do ihfb = 1, this%nhfb
+        ipos = this%idxloc(ihfb)
+        if (this%npf%iformulation(ipos) == XT3D_FLOW) cycle
+        n = this%noden(ihfb)
+        m = this%nodem(ihfb)
+        if (this%ibound(n) == 0 .or. this%ibound(m) == 0) cycle
+        !
+        ! -- Conductance without the barrier. With xt3d, the matrix entry can
+        !    also contain terms from other connections.
+        lmixed = associated(this%npf%xt3d_form)
+        if (lmixed) then
+          aterm = this%npf%calc_cond(n, m, hnew(n), hnew(m), ipos)
+        else
           aterm = matrix_sln%get_value_pos(idxglo(ipos))
-          n = this%noden(ihfb)
-          m = this%nodem(ihfb)
-          if (this%ibound(n) == 0 .or. this%ibound(m) == 0) cycle
+        end if
+        !
+        if (this%ivsc /= 0) then
+          call this%vsc%get_visc_ratio(n, m, hnew(n), hnew(m), viscratio)
+        end if
+        !
+        if (this%icelltype(n) == 1 .or. this%icelltype(m) == 1 .or. &
+            this%ivsc /= 0) then
           !
-          if (this%ivsc /= 0) then
-            call this%vsc%get_visc_ratio(n, m, hnew(n), hnew(m), viscratio)
+          ! -- Calculate hfb conductance
+          topn = this%top(n)
+          topm = this%top(m)
+          botn = this%bot(n)
+          botm = this%bot(m)
+          if (this%icelltype(n) == 1) then
+            if (hnew(n) < topn) topn = hnew(n)
+          end if
+          if (this%icelltype(m) == 1) then
+            if (hnew(m) < topm) topm = hnew(m)
+          end if
+          if (this%ihc(this%jas(ipos)) == 2) then
+            faheight = min(topn, topm) - max(botn, botm)
+          else
+            faheight = DHALF * ((topn - botn) + (topm - botm))
+          end if
+
+          if (this%ihc(this%jas(ipos)) == 0) then
+            faarea = this%hwva(this%jas(ipos))
+          else
+            fawidth = this%hwva(this%jas(ipos))
+            faarea = fawidth * faheight
+          end if
+
+          if (this%hydchr(ihfb) > DZERO) then
+            condhfb = this%hydchr(ihfb) * viscratio * faarea
+            cond = aterm * condhfb / (aterm + condhfb)
+          else
+            cond = -aterm * this%hydchr(ihfb)
           end if
           !
-          if (this%icelltype(n) == 1 .or. this%icelltype(m) == 1 .or. &
-              this%ivsc /= 0) then
-            !
-            ! -- Calculate hfb conductance
-            topn = this%top(n)
-            topm = this%top(m)
-            botn = this%bot(n)
-            botm = this%bot(m)
-            if (this%icelltype(n) == 1) then
-              if (hnew(n) < topn) topn = hnew(n)
-            end if
-            if (this%icelltype(m) == 1) then
-              if (hnew(m) < topm) topm = hnew(m)
-            end if
-            if (this%ihc(this%jas(ipos)) == 2) then
-              faheight = min(topn, topm) - max(botn, botm)
-            else
-              faheight = DHALF * ((topn - botn) + (topm - botm))
-            end if
-
-            if (this%ihc(this%jas(ipos)) == 0) then
-              faarea = this%hwva(this%jas(ipos))
-            else
-              fawidth = this%hwva(this%jas(ipos))
-              faarea = fawidth * faheight
-            end if
-
-            if (this%hydchr(ihfb) > DZERO) then
-              condhfb = this%hydchr(ihfb) * viscratio * faarea
-              cond = aterm * condhfb / (aterm + condhfb)
-            else
-              cond = -aterm * this%hydchr(ihfb)
-            end if
-            !
-            ! -- Save cond for budget calculation
-            this%condsav(ihfb) = cond
-            !
-            ! -- Fill row n diag and off diag
-            idiag = this%ia(n)
-            call matrix_sln%add_value_pos(idxglo(idiag), aterm - cond)
+          ! -- Save cond for budget calculation
+          this%condsav(ihfb) = cond
+          !
+          ! -- Fill row n diag and off diag
+          idiag = this%ia(n)
+          call matrix_sln%add_value_pos(idxglo(idiag), aterm - cond)
+          if (lmixed) then
+            call matrix_sln%add_value_pos(idxglo(ipos), cond - aterm)
+          else
             call matrix_sln%set_value_pos(idxglo(ipos), cond)
-            !
-            ! -- Fill row m diag and off diag
-            isymcon = this%isym(ipos)
-            idiag = this%ia(m)
-            call matrix_sln%add_value_pos(idxglo(idiag), aterm - cond)
-            call matrix_sln%set_value_pos(idxglo(isymcon), cond)
-            !
           end if
-        end do
-      end if
-      !
+          !
+          ! -- Fill row m diag and off diag
+          isymcon = this%isym(ipos)
+          idiag = this%ia(m)
+          call matrix_sln%add_value_pos(idxglo(idiag), aterm - cond)
+          if (lmixed) then
+            call matrix_sln%add_value_pos(idxglo(isymcon), cond - aterm)
+          else
+            call matrix_sln%set_value_pos(idxglo(isymcon), cond)
+          end if
+          !
+        end if
+      end do
     end if
   end subroutine hfb_fc
 
@@ -342,9 +359,10 @@ contains
     ! -- initialize viscratio
     viscratio = DONE
     !
-    if (associated(this%xt3d_form)) then
+    if (associated(this%npf%xt3d_form)) then
       !
       do ihfb = 1, this%nhfb
+        if (this%npf%iformulation(this%idxloc(ihfb)) /= XT3D_FLOW) cycle
         n = min(this%noden(ihfb), this%nodem(ihfb))
         m = max(this%noden(ihfb), this%nodem(ihfb))
         ! -- Skip if either cell is inactive.
@@ -390,32 +408,30 @@ contains
           condhfb = this%hydchr(ihfb)
         end if
         ! -- Make hfb corrections for xt3d
-        call this%xt3d_form%cq_hfb(n, m, hnew, flowja, condhfb)
+        call this%npf%xt3d_form%cq_hfb(n, m, hnew, flowja, condhfb)
       end do
-      !
-    else
-      !
-      ! -- Recalculate flowja for non-newton unconfined.
-      if (this%inewton == 0) then
-        do ihfb = 1, this%nhfb
-          n = this%noden(ihfb)
-          m = this%nodem(ihfb)
-          if (this%ibound(n) == 0 .or. this%ibound(m) == 0) cycle
-          if (this%icelltype(n) == 1 .or. this%icelltype(m) == 1 .or. &
-              this%ivsc /= 0) then
-            ipos = this%dis%con%getjaindex(n, m)
-            !
-            ! -- condsav already accnts for visc adjustment
-            cond = this%condsav(ihfb)
-            qnm = cond * (hnew(m) - hnew(n))
-            flowja(ipos) = qnm
-            ipos = this%dis%con%getjaindex(m, n)
-            flowja(ipos) = -qnm
-            !
-          end if
-        end do
-      end if
-      !
+    end if
+    !
+    ! -- Recalculate flowja for non-newton unconfined.
+    if (this%inewton == 0) then
+      do ihfb = 1, this%nhfb
+        if (this%npf%iformulation(this%idxloc(ihfb)) == XT3D_FLOW) cycle
+        n = this%noden(ihfb)
+        m = this%nodem(ihfb)
+        if (this%ibound(n) == 0 .or. this%ibound(m) == 0) cycle
+        if (this%icelltype(n) == 1 .or. this%icelltype(m) == 1 .or. &
+            this%ivsc /= 0) then
+          ipos = this%dis%con%getjaindex(n, m)
+          !
+          ! -- condsav already accnts for visc adjustment
+          cond = this%condsav(ihfb)
+          qnm = cond * (hnew(m) - hnew(n))
+          flowja(ipos) = qnm
+          ipos = this%dis%con%getjaindex(m, n)
+          flowja(ipos) = -qnm
+          !
+        end if
+      end do
     end if
   end subroutine hfb_cq
 
@@ -446,7 +462,7 @@ contains
     call this%NumericalPackageType%da()
     !
     ! -- nullify pointers
-    this%xt3d_form => null()
+    this%npf => null()
     this%inewton => null()
     this%ibound => null()
     this%icelltype => null()

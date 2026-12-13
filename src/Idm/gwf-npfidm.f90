@@ -49,6 +49,7 @@ module GwfNpfInputModule
     logical :: angle1 = .false.
     logical :: angle2 = .false.
     logical :: angle3 = .false.
+    logical :: ixt3dcell = .false.
     logical :: wetdry = .false.
   end type GwfNpfParamFoundType
 
@@ -746,6 +747,25 @@ module GwfNpfInputModule
     )
 
   type(InputParamDefinitionType), parameter :: &
+    gwfnpf_ixt3dcell = InputParamDefinitionType &
+    ( &
+    'GWF', & ! component
+    'NPF', & ! subcomponent
+    'GRIDDATA', & ! block
+    'IXT3DCELL', & ! tag name
+    'IXT3DCELL', & ! fortran variable
+    'INTEGER1D', & ! type
+    'NODES', & ! shape
+    'xt3d cell flag', & ! longname
+    .false., & ! required
+    .false., & ! developmode
+    .false., & ! multi-record
+    .false., & ! preserve case
+    .true., & ! layered
+    .false. & ! timeseries
+    )
+
+  type(InputParamDefinitionType), parameter :: &
     gwfnpf_wetdry = InputParamDefinitionType &
     ( &
     'GWF', & ! component
@@ -803,6 +823,7 @@ module GwfNpfInputModule
     gwfnpf_angle1, &
     gwfnpf_angle2, &
     gwfnpf_angle3, &
+    gwfnpf_ixt3dcell, &
     gwfnpf_wetdry &
     ]
 

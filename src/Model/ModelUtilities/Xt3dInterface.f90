@@ -164,8 +164,10 @@ contains
   end subroutine xt3d_df
 
   !> @brief Add connections for extended neighbors to the sparse matrix
+  !!
+  !! Extended neighbors are only added for the connections that use xt3d.
   !<
-  subroutine xt3d_ac(this, moffset, sparse)
+  subroutine xt3d_ac(this, moffset, sparse, lxt3d)
     ! -- modules
     use SparseModule, only: sparsematrix
     use MemoryManagerModule, only: mem_allocate
@@ -173,6 +175,7 @@ contains
     class(Xt3dType) :: this
     integer(I4B), intent(in) :: moffset
     type(sparsematrix), intent(inout) :: sparse
+    logical, dimension(:), intent(in), optional :: lxt3d !< (size:nja) true for connections that use xt3d; default is all
     ! -- local
     type(sparsematrix) :: sparse_xt3d
     integer(I4B) :: i, j, k, jj, kk, iglo, kglo, iadded
@@ -193,6 +196,9 @@ contains
         iglo = i + moffset
         ! -- loop over neighbors
         do jj = this%dis%con%ia(i) + 1, this%dis%con%ia(i + 1) - 1
+          if (present(lxt3d)) then
+            if (.not. lxt3d(jj)) cycle
+          end if
           j = this%dis%con%ja(jj)
           ! -- loop over neighbors of neighbors
           do kk = this%dis%con%ia(j) + 1, this%dis%con%ia(j + 1) - 1

@@ -745,7 +745,7 @@ contains
       this%ichatsv(this%dis%con%ia(n)) = 0
       do ipos = this%dis%con%ia(n) + 1, this%dis%con%ia(n + 1) - 1
         m = this%dis%con%ja(ipos)
-        if (m < n) then
+        if (m < n .or. this%iformulation(ipos) /= XT3D_FLOW) then
           this%ichatsv(ipos) = 0
           cycle
         end if

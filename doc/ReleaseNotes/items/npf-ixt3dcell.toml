@@ -1,0 +1,3 @@
+section = "features"
+subsection = "model"
+description = "The XT3D option of the Node Property Flow (NPF) Package can now be used for part of a model. A new optional griddata array, IXT3DCELL, flags the cells for which XT3D is used. XT3D is used for a connection if at least one of the two cells is flagged; the standard conductance formulation is used for the other connections. If IXT3DCELL is not specified, XT3D is used for all connections, as before. Connections with cells in other models are not affected by IXT3DCELL."

@@ -366,6 +366,18 @@ longname third anisotropy rotation angle (degrees)
 description is a rotation angle of the hydraulic conductivity tensor in degrees. The angle represents the third of three sequential rotations of the hydraulic conductivity ellipsoid. Following the rotations by ANGLE1 and ANGLE2 described above, ANGLE3 rotates the ellipsoid about its K11 axis. An array can be specified for ANGLE3 only if ANGLE1 and ANGLE2 are also specified. An array must be specified for ANGLE3 if ANGLE2 is specified. A positive value of ANGLE3 represents clockwise rotation when viewed from any point on the positive K11 axis, looking toward the center of the ellipsoid. A value of zero indicates that the K22 axis lies within the x - y plane.
 
 block griddata
+name ixt3dcell
+type integer
+shape (nodes)
+valid
+reader readarray
+layered true
+netcdf true
+optional true
+longname xt3d cell flag
+description flag for each cell that indicates whether XT3D is used to calculate flow between the cell and its neighbors in the model.  0 means that XT3D is not used; a nonzero value means that XT3D is used.  XT3D is used for a connection if the flag is nonzero for at least one of the two cells; the standard conductance formulation is used for the other connections.  IXT3DCELL can be specified only if XT3D is specified in the OPTIONS block.  If IXT3DCELL is not specified, XT3D is used for all connections.  IXT3DCELL does not affect connections with cells in other models.
+
+block griddata
 name wetdry
 type double precision
 shape (nodes)
