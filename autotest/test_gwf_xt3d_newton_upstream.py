@@ -23,8 +23,18 @@ Case 1 (xt3dnr_conv) is a small steady-state model in which two rows have
 nearly equal transmissivity but very different saturation.  It must converge
 with the Newton formulation, its budget must close, and its heads must agree
 closely with the standard (non-Newton) XT3D formulation.
+
+Case 2 (xt3dnr_vert) has three convertible layers, recharge at the top, and
+the water table in the upper cell of vertical connections with downward flow.
+The flow across a vertical connection is not scaled by saturation, so it must
+not get a Newton term.  Such a term cancels at convergence and does not change
+the heads, but it makes the Jacobian inexact and slows convergence.  Without
+rotated anisotropy, XT3D and the conductance-based Newton formulation solve
+the same equations on this grid, so both must need about the same number of
+outer iterations and give the same heads.
 """
 
+import csv
 import re
 from pathlib import Path
 
@@ -33,7 +43,7 @@ import numpy as np
 from framework import TestFramework
 from modflow_devtools.markers import requires_pkg
 
-cases = ["xt3dnr_cont", "xt3dnr_conv"]
+cases = ["xt3dnr_cont", "xt3dnr_conv", "xt3dnr_vert"]
 
 # case 0 grid: the deep cell n and its shallow east neighbor m in the
 # middle row are the pair whose head ordering is swept
@@ -159,11 +169,55 @@ def build_conv(ws, exe, newton=True):
     return sim
 
 
+def build_vert(ws, exe, xt3d=True):
+    nlay_v, nrow_v, ncol_v = 3, 3, 7
+    name = cases[2] if xt3d else cases[2] + "_std"
+    sim = flopy.mf6.MFSimulation(sim_name=name, sim_ws=ws, exe_name=exe)
+    flopy.mf6.ModflowTdis(sim, nper=1, perioddata=[(1.0, 1, 1.0)])
+    flopy.mf6.ModflowIms(
+        sim,
+        print_option="SUMMARY",
+        csv_outer_output_filerecord=f"{name}.outer.csv",
+        outer_maximum=50,
+        outer_dvclose=1e-8,
+        inner_maximum=100,
+        inner_dvclose=1e-10,
+        rcloserecord=[1e-8, "STRICT"],
+        linear_acceleration="BICGSTAB",
+    )
+    gwf = flopy.mf6.ModflowGwf(
+        sim, modelname=name, newtonoptions="NEWTON UNDER_RELAXATION"
+    )
+    flopy.mf6.ModflowGwfdis(
+        gwf,
+        nlay=nlay_v,
+        nrow=nrow_v,
+        ncol=ncol_v,
+        delr=100.0,
+        delc=100.0,
+        top=30.0,
+        botm=[20.0, 10.0, 0.0],
+    )
+    flopy.mf6.ModflowGwfic(gwf, strt=25.0)
+    flopy.mf6.ModflowGwfnpf(
+        gwf, icelltype=1, k=10.0, k33=0.004, xt3doptions=True if xt3d else None
+    )
+    flopy.mf6.ModflowGwfrcha(gwf, recharge=2e-3)
+    spd = [[(2, i, j), 12.0] for i in range(nrow_v) for j in (0, ncol_v - 1)]
+    flopy.mf6.ModflowGwfchd(gwf, stress_period_data=spd)
+    flopy.mf6.ModflowGwfoc(
+        gwf, head_filerecord=f"{name}.hds", saverecord=[("HEAD", "ALL")]
+    )
+    return sim
+
+
 def build_models(idx, test):
     if idx == 0:
         sim = build_cont(test.workspace, "libmf6")
-    else:
+    elif idx == 1:
         sim = build_conv(test.workspace, "mf6")
+    else:
+        sim = build_vert(test.workspace, "mf6")
     return sim, None
 
 
@@ -262,6 +316,34 @@ def check_output(idx, test):
     assert dmax < 0.2, f"Newton and standard XT3D heads differ by {dmax}"
 
 
+def check_vert(test):
+    ws = Path(test.workspace)
+    # reference: same model with the conductance-based Newton formulation
+    ws_std = ws / "std"
+    sim = build_vert(ws_std, test.targets["mf6"], xt3d=False)
+    sim.write_simulation(silent=True)
+    success, _ = sim.run_simulation(silent=True)
+    assert success, "conductance-based reference run failed"
+
+    def results(path, name):
+        with open(path / f"{name}.outer.csv") as f:
+            nouter = len(list(csv.DictReader(f)))
+        return nouter, flopy.utils.HeadFile(path / f"{name}.hds").get_data()
+
+    nouter, h = results(ws, cases[2])
+    nouter_std, h_std = results(ws_std, f"{cases[2]}_std")
+    # the water table must be in the upper layer, with downward flow
+    assert np.all((h[0] > 20.0) & (h[0] < 30.0)), "water table not in layer 1"
+    assert np.all(h[0] > h[1]), "no downward flow from layer 1"
+    dmax = np.abs(h - h_std).max()
+    print(f"outer iterations: XT3D {nouter}, conductance-based {nouter_std}")
+    print(f"max head difference: {dmax:.3g}")
+    assert dmax < 1e-6, f"XT3D and conductance-based heads differ by {dmax}"
+    assert nouter <= nouter_std + 2, (
+        f"XT3D needed {nouter} outer iterations, conductance-based {nouter_std}"
+    )
+
+
 @requires_pkg("modflowapi")
 def test_residual_continuity(function_tmpdir, targets):
     idx = 0
@@ -284,5 +366,17 @@ def test_convergence(function_tmpdir, targets):
         targets=targets,
         build=lambda t: build_models(idx, t),
         check=lambda t: check_output(idx, t),
+    )
+    test.run()
+
+
+def test_vertical_connections(function_tmpdir, targets):
+    idx = 2
+    test = TestFramework(
+        name=cases[idx],
+        workspace=function_tmpdir,
+        targets=targets,
+        build=lambda t: build_models(idx, t),
+        check=check_vert,
     )
     test.run()

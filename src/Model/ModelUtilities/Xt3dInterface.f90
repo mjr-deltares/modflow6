@@ -666,6 +666,10 @@ contains
         call this%xt3d_indices(n, m, il0, ii01, jjs01, il01, il10, &
                                ii00, ii11, ii10)
         !
+        ! -- No Newton terms for a vertical connection; its flow area is not
+        !    scaled by the upstream saturation (see xt3d_areas)
+        if (this%dis%con%ihc(jjs01) == 0) cycle
+        !
         ! -- Determine upstream node from the direction of the saturated
         !    xt3d flow (qsat > 0 is flow into n from m), consistent with the
         !    saturation used to scale the flow in xt3d_areas
