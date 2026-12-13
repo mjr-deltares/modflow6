@@ -5,7 +5,7 @@ module GweCndModule
   use NumericalPackageModule, only: NumericalPackageType
   use BaseDisModule, only: DisBaseType
   use TspFmiModule, only: TspFmiType
-  use TspDispersionUtilsModule, only: calc_dispcoef
+  use TspDispersionUtilsModule, only: calc_dispcoef, calc_xt3d_areas
   use Xt3dModule, only: Xt3dType, xt3d_cr
   use GweCndOptionsModule, only: GweCndOptionsType
   use GweInputDataModule, only: GweInputDataType
@@ -162,8 +162,7 @@ contains
     !
     ! -- xt3d create
     if (this%ixt3d > 0) then
-      call xt3d_cr(this%xt3d, this%name_model, this%inunit, this%iout, &
-                   ldispopt=.true.)
+      call xt3d_cr(this%xt3d, this%name_model, this%inunit, this%iout)
       this%xt3d%ixt3d = this%ixt3d
       call this%xt3d%xt3d_df(dis)
     end if
@@ -230,6 +229,8 @@ contains
     use TdisModule, only: kstp, kper
     ! -- dummy
     class(GweCndType) :: this
+    ! -- local
+    real(DP), dimension(:), allocatable :: area
     !
     ! -- xt3d
     ! TODO: might consider adding a new mf6 level set pointers method, and
@@ -254,7 +255,9 @@ contains
                            this%d33, this%angle1, this%angle2, &
                            this%angle3, this%dispcoef)
       else if (this%ixt3d > 0) then
-        call this%xt3d%xt3d_fcpc(this%dis%nodes, .true.)
+        allocate (area(this%dis%con%nja))
+        call calc_xt3d_areas(this%dis, area)
+        call this%xt3d%xt3d_calc_pc(area)
       end if
     end if
   end subroutine cnd_ad
@@ -278,7 +281,7 @@ contains
     real(DP) :: dnm
     !
     if (this%ixt3d > 0) then
-      call this%xt3d%xt3d_fc(kiter, matrix_sln, idxglo, rhs, cnew)
+      call this%xt3d%xt3d_fc_pc(matrix_sln, idxglo)
     else
       do n = 1, nodes
         if (this%fmi%ibdgwfsat0(n) == 0) cycle
@@ -316,12 +319,15 @@ contains
     real(DP), intent(inout), dimension(:) :: cnew
     real(DP), intent(inout), dimension(:) :: flowja
     ! -- local
+    real(DP), dimension(:), allocatable :: area
     integer(I4B) :: n, m, ipos, isympos
     real(DP) :: dnm, qnm
     !
     ! -- Calculate dispersion and add to flowja
     if (this%ixt3d > 0) then
-      call this%xt3d%xt3d_flowja(cnew, flowja)
+      allocate (area(this%dis%con%nja))
+      call calc_xt3d_areas(this%dis, area, this%fmi%gwfsat)
+      call this%xt3d%xt3d_flowja(cnew, flowja, area)
     else
       do n = 1, this%dis%nodes
         if (this%fmi%ibdgwfsat0(n) == 0) cycle

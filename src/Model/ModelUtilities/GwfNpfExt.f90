@@ -7,7 +7,8 @@ module GwfNpfFormulationModule
   integer(I4B), public, parameter :: DEFAULT_FLOW = 0
   integer(I4B), public, parameter :: UZR_FLOW = 1
   integer(I4B), public, parameter :: SWI_FLOW = 2
-  integer(I4B), public, parameter :: MAX_EXT_FLOW_FORMS = 2
+  integer(I4B), public, parameter :: XT3D_FLOW = 3
+  integer(I4B), public, parameter :: MAX_EXT_FLOW_FORMS = 3
 
   !> @brief Abstract flow formulation that additively contributes terms
   !!

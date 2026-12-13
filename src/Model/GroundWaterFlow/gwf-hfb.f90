@@ -4,7 +4,7 @@ module GwfHfbModule
   use KindModule, only: DP, I4B
   use SimVariablesModule, only: errmsg
   use SimModule, only: store_error, count_errors, store_error_filename
-  use Xt3dModule, only: Xt3dType
+  use GwfNpfXt3dModule, only: Xt3dFlowFormulationType
   use GwfVscModule, only: GwfVscType
   use NumericalPackageModule, only: NumericalPackageType
   use BaseDisModule, only: DisBaseType
@@ -27,7 +27,7 @@ module GwfHfbModule
     real(DP), dimension(:), pointer, contiguous :: hydchr => null() !< hydraulic characteristic of the barrier
     real(DP), dimension(:), pointer, contiguous :: csatsav => null() !< value of condsat prior to hfb modification
     real(DP), dimension(:), pointer, contiguous :: condsav => null() !< saved conductance of combined npf and hfb
-    type(Xt3dType), pointer :: xt3d => null() !< pointer to xt3d object
+    type(Xt3dFlowFormulationType), pointer :: xt3d_form => null() !< xt3d flow formulation of npf (null if xt3d is not used)
     !
     integer(I4B), dimension(:), pointer, contiguous :: ibound => null() !< pointer to model ibound
     integer(I4B), dimension(:), pointer, contiguous :: icelltype => null() !< pointer to model icelltype
@@ -91,14 +91,14 @@ contains
 
   !> @brief Allocate and read
   !<
-  subroutine hfb_ar(this, ibound, xt3d, dis, invsc, vsc)
+  subroutine hfb_ar(this, ibound, xt3d_form, dis, invsc, vsc)
     ! -- modules
     use MemoryManagerModule, only: mem_setptr
     use MemoryHelperModule, only: create_mem_path
     ! -- dummy
     class(GwfHfbType) :: this
     integer(I4B), dimension(:), pointer, contiguous :: ibound
-    type(Xt3dType), pointer :: xt3d
+    type(Xt3dFlowFormulationType), pointer, intent(in) :: xt3d_form !< xt3d flow formulation (null if not used)
     class(DisBaseType), pointer, intent(inout) :: dis !< discretization package
     integer(I4B), pointer :: invsc !< indicates if viscosity package is active
     type(GwfVscType), pointer, intent(in) :: vsc !< viscosity package
@@ -113,7 +113,7 @@ contains
     ! -- Set pointers
     this%dis => dis
     this%ibound => ibound
-    this%xt3d => xt3d
+    this%xt3d_form => xt3d_form
     !
     call mem_setptr(this%icelltype, 'ICELLTYPE', &
                     create_mem_path(this%name_model, 'NPF'))
@@ -186,11 +186,9 @@ contains
     real(DP), intent(inout), dimension(:) :: rhs
     real(DP), intent(inout), dimension(:) :: hnew
     ! -- local
-    integer(I4B) :: nodes, nja
     integer(I4B) :: ihfb, n, m
     integer(I4B) :: ipos
     integer(I4B) :: idiag, isymcon
-    integer(I4B) :: ixt3d
     real(DP) :: cond, condhfb, aterm
     real(DP) :: fawidth, faheight, faarea
     real(DP) :: topn, topm, botn, botm
@@ -198,15 +196,8 @@ contains
     !
     ! -- initialize variables
     viscratio = DONE
-    nodes = this%dis%nodes
-    nja = this%dis%con%nja
-    if (associated(this%xt3d%ixt3d)) then
-      ixt3d = this%xt3d%ixt3d
-    else
-      ixt3d = 0
-    end if
     !
-    if (ixt3d > 0) then
+    if (associated(this%xt3d_form)) then
       !
       do ihfb = 1, this%nhfb
         n = min(this%noden(ihfb), this%nodem(ihfb))
@@ -252,8 +243,8 @@ contains
           condhfb = this%hydchr(ihfb)
         end if
         ! -- Make hfb corrections for xt3d
-        call this%xt3d%xt3d_fhfb(kiter, nodes, nja, matrix_sln, idxglo, &
-                                 rhs, hnew, n, m, condhfb)
+        call this%xt3d_form%fc_hfb(matrix_sln, idxglo, rhs, hnew, n, m, &
+                                   condhfb)
       end do
       !
     else
@@ -343,7 +334,6 @@ contains
     integer(I4B) :: ipos
     real(DP) :: qnm
     real(DP) :: cond
-    integer(I4B) :: ixt3d
     real(DP) :: condhfb
     real(DP) :: fawidth, faheight, faarea
     real(DP) :: topn, topm, botn, botm
@@ -352,13 +342,7 @@ contains
     ! -- initialize viscratio
     viscratio = DONE
     !
-    if (associated(this%xt3d%ixt3d)) then
-      ixt3d = this%xt3d%ixt3d
-    else
-      ixt3d = 0
-    end if
-    !
-    if (ixt3d > 0) then
+    if (associated(this%xt3d_form)) then
       !
       do ihfb = 1, this%nhfb
         n = min(this%noden(ihfb), this%nodem(ihfb))
@@ -406,7 +390,7 @@ contains
           condhfb = this%hydchr(ihfb)
         end if
         ! -- Make hfb corrections for xt3d
-        call this%xt3d%xt3d_flowjahfb(n, m, hnew, flowja, condhfb)
+        call this%xt3d_form%cq_hfb(n, m, hnew, flowja, condhfb)
       end do
       !
     else
@@ -462,7 +446,7 @@ contains
     call this%NumericalPackageType%da()
     !
     ! -- nullify pointers
-    this%xt3d => null()
+    this%xt3d_form => null()
     this%inewton => null()
     this%ibound => null()
     this%icelltype => null()

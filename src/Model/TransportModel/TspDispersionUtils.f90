@@ -9,6 +9,7 @@ module TspDispersionUtilsModule
   implicit none
   private
   public :: calc_dispcoef
+  public :: calc_xt3d_areas
 
 contains
 
@@ -118,5 +119,36 @@ contains
       end do
     end do
   end subroutine calc_dispcoef
+
+  !> @brief Calculate the face areas for dispersion with xt3d
+  !!
+  !! The area of a horizontal connection follows from the saturation of the
+  !! cell, or is the fully saturated area if sat is not given.
+  !<
+  subroutine calc_xt3d_areas(dis, area, sat)
+    ! modules
+    use GwfConductanceUtilsModule, only: flow_area
+    ! dummy
+    class(DisBaseType) :: dis !< discretization
+    real(DP), dimension(:), intent(inout) :: area !< (size:nja) area of the face between n and m as seen from n
+    real(DP), dimension(:), intent(in), optional :: sat !< cell saturation
+    ! local
+    integer(I4B) :: n, m, ipos, isympos
+    real(DP) :: satn
+
+    satn = DONE
+    do n = 1, dis%nodes
+      if (present(sat)) satn = sat(n)
+      area(dis%con%ia(n)) = DZERO
+      do ipos = dis%con%ia(n) + 1, dis%con%ia(n + 1) - 1
+        m = dis%con%ja(ipos)
+        isympos = dis%con%jas(ipos)
+        area(ipos) = flow_area(dis%con%ihc(isympos), dis%con%hwva(isympos), &
+                               dis%top(n), dis%bot(n), satn, &
+                               dis%top(m), dis%bot(m))
+      end do
+    end do
+
+  end subroutine calc_xt3d_areas
 
 end module TspDispersionUtilsModule

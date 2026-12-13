@@ -1,7 +1,15 @@
+!> @brief XT3D gradient-based flux across cell faces
+!!
+!! Calculates the coefficients that express the flux across a face in the
+!! values at the two cells and their neighbors, for a given conductivity
+!! tensor and given face areas, and adds them to the matrix. How the areas
+!! follow from the state of the cells is left to the caller:
+!! GwfNpfXt3dModule for flow, and the DSP and CND packages for transport.
+!<
 module Xt3dModule
 
   use KindModule, only: DP, I4B
-  use ConstantsModule, only: DZERO, DHALF, DONE, LENMEMPATH
+  use ConstantsModule, only: DZERO, LENMEMPATH
   use BaseDisModule, only: DisBaseType
   use MemoryHelperModule, only: create_mem_path
   use MatrixBaseModule
@@ -12,7 +20,7 @@ module Xt3dModule
 
   !> @brief A cell with the geometry and conductivity needed by xt3d
   !<
-  type, private :: Xt3dCellType
+  type, public :: Xt3dCellType
     integer(I4B) :: n = 0 !< cell number
     integer(I4B) :: nnbr = 0 !< number of neighbors
     integer(I4B), dimension(:), allocatable :: inbr !< neighbor cell numbers (0 if inactive)
@@ -31,7 +39,7 @@ module Xt3dModule
   !!    chat01 * (h1 - h0) + sum(chati0 * (hi - h0)) - sum(chat1j * (hj - h1))
   !! with i the neighbors of cell 0 and j the neighbors of cell 1.
   !<
-  type, private :: Xt3dConnectionType
+  type, public :: Xt3dConnectionType
     type(Xt3dCellType) :: cell0 !< cell 0
     type(Xt3dCellType) :: cell1 !< cell 1
     integer(I4B) :: il01 = 0 !< local number of cell 1 in the neighbors of cell 0
@@ -51,7 +59,6 @@ module Xt3dModule
     character(len=LENMEMPATH) :: memoryPath !< location in memory manager for storing package variables
     integer(I4B), pointer :: inunit => null() !< unit number from where xt3d was read
     integer(I4B), pointer :: iout => null() !< unit number for output
-    integer(I4B), pointer :: inewton => null() !< Newton flag
     integer(I4B), dimension(:), pointer, contiguous :: ibound => null() !< pointer to model ibound
     integer(I4B), dimension(:), pointer, contiguous :: iax => null() !< ia array for extended neighbors used by xt3d
     integer(I4B), dimension(:), pointer, contiguous :: jax => null() !< ja array for extended neighbors used by xt3d
@@ -62,18 +69,9 @@ module Xt3dModule
     integer(I4B), pointer :: ixt3d => null() !< xt3d flag (0 is off, 1 is lhs, 2 is rhs)
     logical, pointer :: nozee => null() !< nozee flag
     real(DP), dimension(:, :), pointer, contiguous :: rmatck => null() !< rotation matrix for the conductivity tensor
-    real(DP), dimension(:), pointer, contiguous :: qsat => null() !< saturated flow saved for Newton
     integer(I4B), pointer :: nbrmax => null() !< maximum number of neighbors for any cell
-    real(DP), dimension(:), pointer, contiguous :: amatpc => null() !< saved contributions to amat from permanently confined connections, direct neighbors
-    real(DP), dimension(:), pointer, contiguous :: amatpcx => null() !< saved contributions to amat from permanently confined connections, extended neighbors
-    integer(I4B), dimension(:), pointer, contiguous :: iallpc => null() !< indicates for each node whether all connections processed by xt3d are permanently confined (0 no, 1 yes)
-    logical, pointer :: lamatsaved => null() !< indicates whether amat has been saved for permanently confined connections
-    integer(I4B), dimension(:), pointer, contiguous :: ichatsv => null() !< start of the saved coefficients in chatsv for each connection n-m with m > n
-    real(DP), dimension(:), pointer, contiguous :: chatsv => null() !< coefficients chat01, chati0 and chat1j saved for each connection for the flow calculation
-    logical, pointer :: lchatsaved => null() !< indicates whether xt3d_fc has saved the coefficients in chatsv
-    real(DP), dimension(:, :), pointer, contiguous :: cellinsv => null() !< k11, k22, k33, angle1-3, sat and ibound of each cell at the last xt3d_fc
-    integer(I4B), dimension(:), pointer, contiguous :: icellchg => null() !< 1 if the inputs of the cell changed since the last xt3d_fc
-    integer(I4B), dimension(:), pointer, contiguous :: icondirty => null() !< 1 if the coefficients of the connections of the cell must be recomputed
+    real(DP), dimension(:), pointer, contiguous :: amatpc => null() !< precalculated contributions to amat, direct neighbors
+    real(DP), dimension(:), pointer, contiguous :: amatpcx => null() !< precalculated contributions to amat, extended neighbors
     class(DisBaseType), pointer :: dis => null() !< discretization object
     ! pointers to npf variables
     real(DP), dimension(:), pointer, contiguous :: k11 => null() !< horizontal hydraulic conductivity
@@ -82,14 +80,12 @@ module Xt3dModule
     integer(I4B), pointer :: ik22 => null() !< flag indicates K22 was read
     integer(I4B), pointer :: ik33 => null() !< flag indicates K33 was read
     real(DP), dimension(:), pointer, contiguous :: sat => null() !< saturation (0. to 1.) for each cell
-    integer(I4B), dimension(:), pointer, contiguous :: icelltype => null() !< cell type (confined or unconfined)
     integer(I4B), pointer :: iangle1 => null() !< flag to indicate angle1 was read
     integer(I4B), pointer :: iangle2 => null() !< flag to indicate angle2 was read
     integer(I4B), pointer :: iangle3 => null() !< flag to indicate angle3 was read
     real(DP), dimension(:), pointer, contiguous :: angle1 => null() !< k ellipse rotation in xy plane around z axis (yaw)
     real(DP), dimension(:), pointer, contiguous :: angle2 => null() !< k ellipse rotation up from xy plane around y axis (pitch)
     real(DP), dimension(:), pointer, contiguous :: angle3 => null() !< k tensor rotation around x axis (roll)
-    logical, pointer :: ldispersion => null() !< flag to indicate dispersion
 
   contains
 
@@ -97,43 +93,38 @@ module Xt3dModule
     procedure :: xt3d_ac
     procedure :: xt3d_mc
     procedure :: xt3d_ar
-    procedure :: xt3d_fc
-    procedure :: xt3d_fcpc
-    procedure :: xt3d_fhfb
-    procedure :: xt3d_flowjahfb
-    procedure :: xt3d_fn
-    procedure :: xt3d_flowja
     procedure :: xt3d_da
+    ! coefficients of a single connection
+    procedure :: xt3d_init_conn
+    procedure :: xt3d_set_cell
+    procedure :: xt3d_set_conn
+    procedure :: xt3d_set_conn_nm
+    procedure :: xt3d_calc_chat
+    procedure :: xt3d_scale_chat
+    procedure :: xt3d_flow
+    procedure :: xt3d_assemble
+    ! precalculated matrix terms
+    procedure :: xt3d_init_pc
+    procedure :: xt3d_assemble_pc
+    procedure :: xt3d_fc_pc
+    ! all connections, for given face areas
+    procedure :: xt3d_calc_pc
+    procedure :: xt3d_flowja
+    ! private
     procedure, private :: allocate_scalars
     procedure, private :: allocate_arrays
-    procedure, private :: xt3d_init_conn
-    procedure, private :: xt3d_set_cell
-    procedure, private :: xt3d_set_conn
-    procedure, private :: xt3d_set_conn_nm
     procedure, private :: xt3d_load
-    procedure, private :: xt3d_calc_chat
-    procedure, private :: xt3d_coeff_areas
-    procedure, private :: xt3d_scale_chat
-    procedure, private :: xt3d_scale_newton
-    procedure, private :: xt3d_correct_hfb
-    procedure, private :: xt3d_flow
-    procedure, private :: xt3d_assemble
     procedure, private :: xt3d_load_inbr
     procedure, private :: xt3d_indices
-    procedure, private :: xt3d_areas
     procedure, private :: xt3d_amat_nbrs
     procedure, private :: xt3d_amatpc_nbrs
     procedure, private :: xt3d_amat_nbrnbrs
     procedure, private :: xt3d_amatpcx_nbrnbrs
-    procedure, private :: xt3d_iallpc
     procedure, private :: xt3d_get_iinm
     procedure, private :: xt3d_get_iinmx
     procedure, private :: xt3d_rhs
     procedure, private :: xt3d_fillrmatck
     procedure, private :: xt3d_qnbrs
-    procedure, private :: xt3d_save_chat
-    procedure, private :: xt3d_get_chat
-    procedure, private :: xt3d_mark_changed
 
   end type Xt3dType
 
@@ -141,13 +132,12 @@ contains
 
   !> @brief Create a new xt3d object
   !<
-  subroutine xt3d_cr(xt3dobj, name_model, inunit, iout, ldispopt)
+  subroutine xt3d_cr(xt3dobj, name_model, inunit, iout)
     ! -- dummy
     type(Xt3dType), pointer :: xt3dobj
     character(len=*), intent(in) :: name_model
     integer(I4B), intent(in) :: inunit
     integer(I4B), intent(in) :: iout
-    logical, optional, intent(in) :: ldispopt
     !
     ! -- Create the object
     allocate (xt3dobj)
@@ -161,7 +151,6 @@ contains
     ! -- Set variables
     xt3dobj%inunit = inunit
     xt3dobj%iout = iout
-    if (present(ldispopt)) xt3dobj%ldispersion = ldispopt
   end subroutine xt3d_cr
 
   !> @brief Define the xt3d object
@@ -328,7 +317,7 @@ contains
   !> @brief Allocate and Read
   !<
   subroutine xt3d_ar(this, ibound, k11, ik33, k33, sat, ik22, k22, iangle1, &
-                     iangle2, iangle3, angle1, angle2, angle3, inewton, icelltype)
+                     iangle2, iangle3, angle1, angle2, angle3)
     ! -- modules
     use SimModule, only: store_error
     ! -- dummy
@@ -346,9 +335,6 @@ contains
     real(DP), dimension(:), intent(in), pointer, contiguous :: angle1
     real(DP), dimension(:), intent(in), pointer, contiguous :: angle2
     real(DP), dimension(:), intent(in), pointer, contiguous :: angle3
-    integer(I4B), intent(in), pointer, optional :: inewton
-    integer(I4B), dimension(:), intent(in), pointer, &
-      contiguous, optional :: icelltype
     ! -- local
     integer(I4B) :: n, nnbrs
     ! -- formats
@@ -374,17 +360,6 @@ contains
     this%angle1 => angle1
     this%angle2 => angle2
     this%angle3 => angle3
-    !
-    if (present(inewton)) then
-      ! -- inewton is not needed for transport so it's optional.
-      this%inewton = inewton
-    end if
-    if (present(icelltype)) then
-      ! -- icelltype is not needed for transport, so it's optional.
-      !    It is only needed to determine if cell connections are permanently
-      !    confined, which means that some matrix terms can be precalculated
-      this%icelltype => icelltype
-    end if
     !
     ! -- If angle1 and angle2 were not specified, then there is no z
     !    component in the xt3d formulation for horizontal connections.
@@ -415,125 +390,93 @@ contains
     !
     ! -- allocate arrays
     call this%allocate_arrays()
-    !
-    ! -- If not Newton and not rhs, precalculate amatpc and amatpcx for
-    ! -- permanently confined connections
-    if (this%lamatsaved .and. .not. this%ldispersion) &
-      call this%xt3d_fcpc(this%dis%nodes, .true.)
   end subroutine xt3d_ar
 
-  !> @brief Formulate
-  subroutine xt3d_fc(this, kiter, matrix_sln, idxglo, rhs, hnew)
-    ! -- dummy
-    class(Xt3dType) :: this
-    integer(I4B) :: kiter
-    class(MatrixBaseType), pointer :: matrix_sln
-    integer(I4B), intent(in), dimension(:) :: idxglo
-    real(DP), intent(inout), dimension(:) :: rhs
-    real(DP), intent(inout), dimension(:) :: hnew
-    ! -- local
-    type(Xt3dConnectionType) :: conn
-    integer(I4B) :: n, m, i, il0
-    real(DP) :: ar01, ar10
-    logical :: lsavechat, lreuse
-    !
-    ! -- Calculate xt3d conductance-like coefficients and put into amat and rhs
-    ! -- as appropriate
-    !
-    lsavechat = size(this%ichatsv) > 0
-    !
-    ! -- The coefficients of a connection (before scaling by area with
-    !    Newton) depend only on the conductivity, saturation and ibound of
-    !    the two cells and their neighbors. Find the cells where these
-    !    changed, so the saved coefficients can be reused for the other
-    !    connections.
-    lreuse = .false.
-    if (size(this%cellinsv) > 0) then
-      call this%xt3d_mark_changed()
-      lreuse = this%lchatsaved
-    end if
-    if (this%lamatsaved) then
-      do i = 1, this%dis%con%nja
-        call matrix_sln%add_value_pos(idxglo(i), this%amatpc(i))
-      end do
-      do i = 1, this%numextnbrs
-        call matrix_sln%add_value_pos(this%idxglox(i), this%amatpcx(i))
-      end do
-    end if
-    !
-    call this%xt3d_init_conn(conn)
-    do n = 1, this%dis%nodes
-      ! -- Skip if inactive.
-      if (this%ibound(n) .eq. 0) cycle
-      ! -- Skip if all connections are permanently confined
-      if (this%lamatsaved) then
-        if (this%iallpc(n) == 1) cycle
-      end if
-      call this%xt3d_set_cell(conn%cell0, n)
-      ! -- Loop over active neighbors of cell 0 that have a higher
-      !    cell number (taking advantage of reciprocity).
-      do il0 = 1, conn%cell0%nnbr
-        if (this%dis%con%mask(this%dis%con%ia(n) + il0) == 0) cycle
-        m = conn%cell0%inbr(il0)
-        ! -- Skip if neighbor is inactive or has lower cell number.
-        if ((m .eq. 0) .or. (m .lt. n)) cycle
-        call this%xt3d_set_conn(conn, il0)
-        !
-        ! -- Reuse the saved coefficients if nothing they depend on changed.
-        !    Otherwise calculate them, and save them for reuse and for the
-        !    flow calculation. With Newton these are the coefficients before
-        !    the scaling by area below, which xt3d_flowja repeats.
-        if (lreuse .and. this%icondirty(n) == 0 .and. &
-            this%icondirty(m) == 0) then
-          call this%xt3d_get_chat(conn)
-        else
-          call this%xt3d_coeff_areas(conn, hnew, ar01, ar10)
-          call this%xt3d_calc_chat(conn, ar01, ar10)
-          if (lsavechat) call this%xt3d_save_chat(conn)
-        end if
-        !
-        ! -- If Newton, compute and save saturated flow, then scale
-        !    conductance-like coefficients by the actual area.
-        if (this%inewton /= 0) then
-          this%qsat(conn%ii01) = DZERO
-          call this%xt3d_scale_newton(conn, hnew)
-        end if
-        !
-        call this%xt3d_assemble(conn, matrix_sln, idxglo, rhs, hnew)
-      end do
-    end do
-    !
-    ! -- The saved coefficients now belong to the latest heads and saturations
-    if (lsavechat) this%lchatsaved = .true.
-  end subroutine xt3d_fc
-
-  !> @brief Formulate for permanently confined connections and save in amatpc
-  !! and amatpcx
+  !> @brief Set the precalculated matrix terms to zero
+  !!
+  !! Must be called before xt3d_assemble_pc.
   !<
-  subroutine xt3d_fcpc(this, nodes, lsat)
+  subroutine xt3d_init_pc(this)
+    ! -- modules
+    use MemoryManagerModule, only: mem_reallocate
     ! -- dummy
     class(Xt3dType) :: this
-    integer(I4B), intent(in) :: nodes
-    logical, intent(in) :: lsat !< if true, then calculations made with saturated areas (should be false for solute dispersion; should be true for heat)
     ! -- local
-    type(Xt3dConnectionType) :: conn
-    integer(I4B) :: n, m, il0
-    real(DP) :: ar01, ar10
+    integer(I4B) :: n
     !
-    ! -- Initialize amatpc and amatpcx to zero
+    if (size(this%amatpc) == 0) then
+      call mem_reallocate(this%amatpc, this%dis%nja, 'AMATPC', this%memoryPath)
+      call mem_reallocate(this%amatpcx, this%numextnbrs, 'AMATPCX', &
+                          this%memoryPath)
+    end if
     do n = 1, size(this%amatpc)
       this%amatpc(n) = DZERO
     end do
     do n = 1, size(this%amatpcx)
       this%amatpcx(n) = DZERO
     end do
+  end subroutine xt3d_init_pc
+
+  !> @brief Add the coefficients of a connection to the precalculated matrix
+  !! terms
+  !<
+  subroutine xt3d_assemble_pc(this, conn)
+    ! -- dummy
+    class(Xt3dType) :: this
+    type(Xt3dConnectionType), intent(inout) :: conn
+    ! -- local
+    integer(I4B) :: nodes
     !
-    ! -- Calculate xt3d conductance-like coefficients for permanently confined
-    ! -- connections and put into amatpc and amatpcx as appropriate
+    nodes = this%dis%nodes
+    associate (n => conn%cell0%n, m => conn%cell1%n, &
+               ii00 => conn%ii00, ii01 => conn%ii01, &
+               ii11 => conn%ii11, ii10 => conn%ii10, &
+               nnbr0 => conn%cell0%nnbr, inbr0 => conn%cell0%inbr, &
+               nnbr1 => conn%cell1%nnbr, inbr1 => conn%cell1%inbr)
+      this%amatpc(ii00) = this%amatpc(ii00) - conn%chat01
+      this%amatpc(ii01) = this%amatpc(ii01) + conn%chat01
+      this%amatpc(ii11) = this%amatpc(ii11) - conn%chat01
+      this%amatpc(ii10) = this%amatpc(ii10) + conn%chat01
+      call this%xt3d_amatpc_nbrs(nodes, n, ii00, nnbr0, inbr0, conn%chati0)
+      call this%xt3d_amatpcx_nbrnbrs(nodes, n, m, ii01, nnbr1, inbr1, &
+                                     conn%chat1j)
+      call this%xt3d_amatpc_nbrs(nodes, m, ii11, nnbr1, inbr1, conn%chat1j)
+      call this%xt3d_amatpcx_nbrnbrs(nodes, m, n, ii10, nnbr0, inbr0, &
+                                     conn%chati0)
+    end associate
+  end subroutine xt3d_assemble_pc
+
+  !> @brief Add the precalculated matrix terms to the matrix
+  !<
+  subroutine xt3d_fc_pc(this, matrix_sln, idxglo)
+    ! -- dummy
+    class(Xt3dType) :: this
+    class(MatrixBaseType), pointer :: matrix_sln
+    integer(I4B), intent(in), dimension(:) :: idxglo
+    ! -- local
+    integer(I4B) :: i
+    !
+    do i = 1, this%dis%con%nja
+      call matrix_sln%add_value_pos(idxglo(i), this%amatpc(i))
+    end do
+    do i = 1, this%numextnbrs
+      call matrix_sln%add_value_pos(this%idxglox(i), this%amatpcx(i))
+    end do
+  end subroutine xt3d_fc_pc
+
+  !> @brief Precalculate the matrix terms of all connections
+  !<
+  subroutine xt3d_calc_pc(this, area)
+    ! -- dummy
+    class(Xt3dType) :: this
+    real(DP), intent(in), dimension(:) :: area !< (size:nja) area of the face between n and m as seen from n
+    ! -- local
+    type(Xt3dConnectionType) :: conn
+    integer(I4B) :: n, m, il0
+    !
+    call this%xt3d_init_pc()
     call this%xt3d_init_conn(conn)
-    do n = 1, nodes
-      ! -- Skip if not iallpc.
-      if (this%iallpc(n) == 0) cycle
+    do n = 1, this%dis%nodes
       if (this%ibound(n) == 0) cycle
       call this%xt3d_set_cell(conn%cell0, n)
       ! -- Loop over active neighbors of cell 0 that have a higher
@@ -544,301 +487,43 @@ contains
         ! -- Skip if neighbor is inactive or has lower cell number.
         if ((m .eq. 0) .or. (m .lt. n)) cycle
         call this%xt3d_set_conn(conn, il0)
-        !
-        ! -- Compute coefficients with confined areas.
-        call this%xt3d_areas(nodes, n, m, conn%jjs01, lsat, ar01, ar10)
-        call this%xt3d_calc_chat(conn, ar01, ar10)
-        !
-        ! -- Save the coefficients for the flow calculation
-        if (size(this%ichatsv) > 0) call this%xt3d_save_chat(conn)
-        !
-        ! -- Contribute to rows for cells 0 and 1.
-        associate (ii00 => conn%ii00, ii01 => conn%ii01, &
-                   ii11 => conn%ii11, ii10 => conn%ii10, &
-                   nnbr0 => conn%cell0%nnbr, inbr0 => conn%cell0%inbr, &
-                   nnbr1 => conn%cell1%nnbr, inbr1 => conn%cell1%inbr)
-          this%amatpc(ii00) = this%amatpc(ii00) - conn%chat01
-          this%amatpc(ii01) = this%amatpc(ii01) + conn%chat01
-          this%amatpc(ii11) = this%amatpc(ii11) - conn%chat01
-          this%amatpc(ii10) = this%amatpc(ii10) + conn%chat01
-          call this%xt3d_amatpc_nbrs(nodes, n, ii00, nnbr0, inbr0, conn%chati0)
-          call this%xt3d_amatpcx_nbrnbrs(nodes, n, m, ii01, nnbr1, inbr1, &
-                                         conn%chat1j)
-          call this%xt3d_amatpc_nbrs(nodes, m, ii11, nnbr1, inbr1, conn%chat1j)
-          call this%xt3d_amatpcx_nbrnbrs(nodes, m, n, ii10, nnbr0, inbr0, &
-                                         conn%chati0)
-        end associate
+        call this%xt3d_calc_chat(conn, area(conn%ii01), area(conn%ii10))
+        call this%xt3d_assemble_pc(conn)
       end do
     end do
-  end subroutine xt3d_fcpc
+  end subroutine xt3d_calc_pc
 
-  !> @brief Formulate HFB correction
+  !> @brief Calculate the flow of all connections and add it to flowja
   !<
-  subroutine xt3d_fhfb(this, kiter, nodes, nja, matrix_sln, idxglo, rhs, hnew, &
-                       n, m, condhfb)
-    ! -- dummy
-    class(Xt3dType) :: this
-    integer(I4B) :: kiter
-    integer(I4B), intent(in) :: nodes
-    integer(I4B), intent(in) :: nja
-    class(MatrixBaseType), pointer :: matrix_sln
-    integer(I4B) :: n, m
-    integer(I4B), intent(in), dimension(nja) :: idxglo
-    real(DP), intent(inout), dimension(nodes) :: rhs
-    real(DP), intent(inout), dimension(nodes) :: hnew
-    real(DP) :: condhfb
-    ! -- local
-    type(Xt3dConnectionType) :: conn
-    real(DP) :: ar01, ar10
-    !
-    ! -- Calculate hfb corrections to xt3d conductance-like coefficients and
-    !    put into amat and rhs as appropriate
-    call this%xt3d_init_conn(conn)
-    call this%xt3d_set_conn_nm(conn, n, m)
-    call this%xt3d_coeff_areas(conn, hnew, ar01, ar10)
-    call this%xt3d_calc_chat(conn, ar01, ar10)
-    call this%xt3d_correct_hfb(conn, condhfb)
-    !
-    ! -- If Newton, add the correction to the saturated flow, then scale
-    !    conductance-like coefficients by the actual area.
-    !    xt3d_fc selected the upstream cell from qsat before this
-    !    correction was added. That is consistent only because the HFB
-    !    correction reduces the magnitude of the flow and cannot reverse
-    !    its sign; a future correction that could change the sign of
-    !    qsat would require the upstream cell to be selected after all
-    !    corrections are applied.
-    if (this%inewton /= 0) call this%xt3d_scale_newton(conn, hnew)
-    !
-    call this%xt3d_assemble(conn, matrix_sln, idxglo, rhs, hnew)
-  end subroutine xt3d_fhfb
-
-  !> @brief Fill Newton terms for xt3d
-  subroutine xt3d_fn(this, kiter, nodes, nja, matrix_sln, idxglo, rhs, hnew)
-    ! -- modules
-    use ConstantsModule, only: DONE
-    use SmoothingModule, only: sQuadraticSaturationDerivative
-    ! -- dummy
-    class(Xt3dType) :: this
-    integer(I4B) :: kiter
-    integer(I4B), intent(in) :: nodes
-    integer(I4B), intent(in) :: nja
-    class(MatrixBaseType), pointer :: matrix_sln
-    integer(I4B), intent(in), dimension(nja) :: idxglo
-    real(DP), intent(inout), dimension(nodes) :: rhs
-    real(DP), intent(inout), dimension(nodes) :: hnew
-    ! -- local
-    integer(I4B) :: n, m, ipos
-    integer(I4B) :: nnbr0
-    integer(I4B) :: il0, ii01, jjs01, il01, il10, ii00, ii11, ii10
-    integer(I4B), dimension(this%nbrmax) :: inbr0
-    integer(I4B) :: iups, idn
-    real(DP) :: topup, botup, derv, term
-    !
-    ! -- Update amat and rhs with Newton terms
-    do n = 1, nodes
-      !
-      ! -- Skip if inactive.
-      if (this%ibound(n) .eq. 0) cycle
-      !
-      ! -- No Newton correction if amat saved (which implies no rhs option)
-      !    and all connections for the cell are permanently confined.
-      if (this%lamatsaved) then
-        if (this%iallpc(n) == 1) cycle
-      end if
-      nnbr0 = this%dis%con%ia(n + 1) - this%dis%con%ia(n) - 1
-      !
-      ! -- Load neighbors of cell. Set cell numbers for inactive
-      !    neighbors to zero.
-      call this%xt3d_load_inbr(n, nnbr0, inbr0)
-      !
-      ! -- Loop over active neighbors of cell 0 that have a higher
-      !    cell number (taking advantage of reciprocity).
-      do il0 = 1, nnbr0
-        ipos = this%dis%con%ia(n) + il0
-        if (this%dis%con%mask(ipos) == 0) cycle
-        !
-        m = inbr0(il0)
-        !
-        ! -- Skip if neighbor is inactive or has lower cell number.
-        if ((inbr0(il0) .eq. 0) .or. (m .lt. n)) cycle
-        !
-        ! -- Set various indices.
-        call this%xt3d_indices(n, m, il0, ii01, jjs01, il01, il10, &
-                               ii00, ii11, ii10)
-        !
-        ! -- No Newton terms for a vertical connection; its flow area is not
-        !    scaled by the upstream saturation (see xt3d_areas)
-        if (this%dis%con%ihc(jjs01) == 0) cycle
-        !
-        ! -- Determine upstream node from the direction of the saturated
-        !    xt3d flow (qsat > 0 is flow into n from m), consistent with the
-        !    saturation used to scale the flow in xt3d_areas
-        iups = m
-        if (this%qsat(ii01) < DZERO) iups = n
-        idn = n
-        if (iups == n) idn = m
-        !
-        ! -- No Newton terms if upstream cell is confined and no rhs option
-        if ((this%icelltype(iups) == 0) .and. (this%ixt3d .eq. 1)) cycle
-        !
-        ! -- Set the upstream top and bot, and then recalculate for a
-        !    vertically staggered horizontal connection
-        topup = this%dis%top(iups)
-        botup = this%dis%bot(iups)
-        if (this%dis%con%ihc(jjs01) == 2) then
-          topup = min(this%dis%top(n), this%dis%top(m))
-          botup = max(this%dis%bot(n), this%dis%bot(m))
-        end if
-        !
-        ! -- Derivative term
-        derv = sQuadraticSaturationDerivative(topup, botup, hnew(iups))
-        term = this%qsat(ii01) * derv
-        !
-        ! -- Fill Jacobian for n being the upstream node
-        if (iups == n) then
-          !
-          ! -- Fill in row of n
-          call matrix_sln%add_value_pos(idxglo(ii00), term)
-          rhs(n) = rhs(n) + term * hnew(n)
-          !
-          ! -- Fill in row of m
-          call matrix_sln%add_value_pos(idxglo(ii10), -term)
-          rhs(m) = rhs(m) - term * hnew(n)
-          !
-          ! -- Fill Jacobian for m being the upstream node
-        else
-          !
-          ! -- Fill in row of n
-          call matrix_sln%add_value_pos(idxglo(ii01), term)
-          rhs(n) = rhs(n) + term * hnew(m)
-          !
-          ! -- Fill in row of m
-          call matrix_sln%add_value_pos(idxglo(ii11), -term)
-          rhs(m) = rhs(m) - term * hnew(m)
-          !
-        end if
-      end do
-    end do
-  end subroutine xt3d_fn
-
-  !> @brief Budget
-  !<
-  subroutine xt3d_flowja(this, hnew, flowja)
+  subroutine xt3d_flowja(this, hnew, flowja, area)
     ! -- dummy
     class(Xt3dType) :: this
     real(DP), intent(inout), dimension(:) :: hnew
     real(DP), intent(inout), dimension(:) :: flowja
+    real(DP), intent(in), dimension(:) :: area !< (size:nja) area of the face between n and m as seen from n
     ! -- local
     type(Xt3dConnectionType) :: conn
-    integer(I4B) :: n, m, il0, ipos, nodes
+    integer(I4B) :: n, m, il0
     real(DP) :: qnm
-    real(DP) :: ar01, ar10
-    real(DP) :: ar01pc, ar10pc
-    logical :: lsaved, lpc, lusesaved
     !
-    ! -- Calculate the flow across each cell face and store in flowja
-    nodes = this%dis%nodes
-    lsaved = size(this%ichatsv) > 0
     call this%xt3d_init_conn(conn)
-    do n = 1, nodes
-      !
-      ! -- Skip if inactive.
+    do n = 1, this%dis%nodes
       if (this%ibound(n) .eq. 0) cycle
-      !
-      ! -- Connections of cell 0 that were formulated by xt3d_fcpc
-      lpc = .false.
-      if (this%lamatsaved) lpc = (this%iallpc(n) == 1)
-      !
       call this%xt3d_set_cell(conn%cell0, n)
-      !
       ! -- Loop over active neighbors of cell 0 that have a higher
       !    cell number (taking advantage of reciprocity).
       do il0 = 1, conn%cell0%nnbr
         m = conn%cell0%inbr(il0)
-        !
         ! -- Skip if neighbor is inactive or has lower cell number.
         if ((m .eq. 0) .or. (m .lt. n)) cycle
         call this%xt3d_set_conn(conn, il0)
-        ipos = conn%ii01
-        !
-        ! -- Compute areas.
-        if (this%inewton /= 0) then
-          call this%xt3d_areas(nodes, n, m, conn%jjs01, .true., ar01, ar10, hnew)
-          call this%xt3d_areas(nodes, n, m, conn%jjs01, .false., ar01, ar10, &
-                               hnew, this%qsat(ipos))
-        else
-          call this%xt3d_areas(nodes, n, m, conn%jjs01, .false., ar01, ar10, hnew)
-        end if
-        !
-        ! -- Decide whether the coefficients saved during formulate apply.
-        !    Masked connections are not formulated by this model. Coefficients
-        !    from xt3d_fcpc were calculated with saturated areas, so they
-        !    are used only if those equal the areas found here.
-        lusesaved = .false.
-        if (lsaved .and. this%dis%con%mask(ipos) /= 0) then
-          if (lpc) then
-            call this%xt3d_areas(nodes, n, m, conn%jjs01, .true., ar01pc, ar10pc)
-            lusesaved = (ar01pc == ar01 .and. ar10pc == ar10)
-          else
-            lusesaved = this%lchatsaved
-          end if
-        end if
-        !
-        if (lusesaved) then
-          call this%xt3d_get_chat(conn)
-          ! -- With Newton, xt3d_fc saved the coefficients before scaling
-          !    them by the actual area; scale them the same way here.
-          if (this%inewton /= 0 .and. .not. lpc) then
-            call this%xt3d_scale_chat(conn, ar01)
-          end if
-        else
-          call this%xt3d_calc_chat(conn, ar01, ar10)
-        end if
-        !
+        call this%xt3d_calc_chat(conn, area(conn%ii01), area(conn%ii10))
         qnm = this%xt3d_flow(conn, hnew)
-        flowja(ipos) = flowja(ipos) + qnm
-        flowja(this%dis%con%isym(ipos)) = flowja(this%dis%con%isym(ipos)) - qnm
+        flowja(conn%ii01) = flowja(conn%ii01) + qnm
+        flowja(conn%ii10) = flowja(conn%ii10) - qnm
       end do
     end do
   end subroutine xt3d_flowja
-
-  !> @brief hfb contribution to flowja when xt3d is used
-  !<
-  subroutine xt3d_flowjahfb(this, n, m, hnew, flowja, condhfb)
-    ! -- dummy
-    class(Xt3dType) :: this
-    integer(I4B) :: n, m
-    real(DP), intent(inout), dimension(:) :: hnew
-    real(DP), intent(inout), dimension(:) :: flowja
-    real(DP) :: condhfb
-    ! -- local
-    type(Xt3dConnectionType) :: conn
-    integer(I4B) :: ipos, nodes
-    real(DP) :: ar01, ar10
-    real(DP) :: qnm
-    !
-    ! -- Calculate the flow from the hfb corrections to the xt3d
-    !    conductance-like coefficients
-    call this%xt3d_init_conn(conn)
-    call this%xt3d_set_conn_nm(conn, n, m)
-    call this%xt3d_coeff_areas(conn, hnew, ar01, ar10)
-    call this%xt3d_calc_chat(conn, ar01, ar10)
-    call this%xt3d_correct_hfb(conn, condhfb)
-    qnm = this%xt3d_flow(conn, hnew)
-    ipos = conn%ii01
-    !
-    ! -- If Newton, scale the flow by the actual area.
-    if (this%inewton /= 0) then
-      nodes = this%dis%nodes
-      call this%xt3d_areas(nodes, n, m, conn%jjs01, .true., ar01, ar10, hnew)
-      call this%xt3d_areas(nodes, n, m, conn%jjs01, .false., ar01, ar10, hnew, &
-                           this%qsat(ipos))
-      qnm = qnm * ar01
-    end if
-    !
-    flowja(ipos) = flowja(ipos) + qnm
-    flowja(this%dis%con%isym(ipos)) = flowja(this%dis%con%isym(ipos)) - qnm
-  end subroutine xt3d_flowjahfb
 
   !> @brief Deallocate variables
   !<
@@ -856,28 +541,17 @@ contains
       call mem_deallocate(this%ia_xt3d)
       call mem_deallocate(this%ja_xt3d)
       call mem_deallocate(this%rmatck)
-      call mem_deallocate(this%qsat)
       call mem_deallocate(this%amatpc)
       call mem_deallocate(this%amatpcx)
-      call mem_deallocate(this%iallpc)
-      call mem_deallocate(this%ichatsv)
-      call mem_deallocate(this%chatsv)
-      call mem_deallocate(this%cellinsv)
-      call mem_deallocate(this%icellchg)
-      call mem_deallocate(this%icondirty)
     end if
     !
     ! -- Scalars
     call mem_deallocate(this%ixt3d)
     call mem_deallocate(this%inunit)
     call mem_deallocate(this%iout)
-    call mem_deallocate(this%inewton)
     call mem_deallocate(this%numextnbrs)
     call mem_deallocate(this%nozee)
-    call mem_deallocate(this%lamatsaved)
-    call mem_deallocate(this%lchatsaved)
     call mem_deallocate(this%nbrmax)
-    call mem_deallocate(this%ldispersion)
   end subroutine xt3d_da
 
   !> @brief Allocate scalar pointer variables
@@ -893,24 +567,16 @@ contains
     call mem_allocate(this%nbrmax, 'NBRMAX', this%memoryPath)
     call mem_allocate(this%inunit, 'INUNIT', this%memoryPath)
     call mem_allocate(this%iout, 'IOUT', this%memoryPath)
-    call mem_allocate(this%inewton, 'INEWTON', this%memoryPath)
     call mem_allocate(this%numextnbrs, 'NUMEXTNBRS', this%memoryPath)
     call mem_allocate(this%nozee, 'NOZEE', this%memoryPath)
-    call mem_allocate(this%lamatsaved, 'LAMATSAVED', this%memoryPath)
-    call mem_allocate(this%lchatsaved, 'LCHATSAVED', this%memoryPath)
-    call mem_allocate(this%ldispersion, 'LDISPERSION', this%memoryPath)
     !
     ! -- Initialize value
     this%ixt3d = 0
     this%nbrmax = 0
     this%inunit = 0
     this%iout = 0
-    this%inewton = 0
     this%numextnbrs = 0
     this%nozee = .false.
-    this%lamatsaved = .false.
-    this%lchatsaved = .false.
-    this%ldispersion = .false.
   end subroutine allocate_scalars
 
   !> @brief Allocate xt3d arrays
@@ -920,180 +586,15 @@ contains
     use MemoryManagerModule, only: mem_allocate
     ! -- dummy
     class(Xt3dType) :: this
-    ! -- local
-    integer(I4B) :: njax
-    integer(I4B) :: n, m, ipos, nnbr0, nnbr1
-    integer(I4B) :: nchat
     !
-    ! -- Allocate Newton-dependent arrays
-    if (this%inewton /= 0) then
-      call mem_allocate(this%qsat, this%dis%nja, 'QSAT', this%memoryPath)
-    else
-      call mem_allocate(this%qsat, 0, 'QSAT', this%memoryPath)
-    end if
-    !
-    ! -- If dispersion, set iallpc to 1 otherwise call xt3d_iallpc to go through
-    !    each connection and mark cells that are permanenntly confined and can
-    !    have their coefficients precalculated
-    if (this%ldispersion) then
-      !
-      ! -- xt3d is being used for dispersion; all matrix terms are precalculated
-      !    and used repeatedly until flows change
-      this%lamatsaved = .true.
-      call mem_allocate(this%iallpc, this%dis%nodes, 'IALLPC', this%memoryPath)
-      do n = 1, this%dis%nodes
-        this%iallpc(n) = 1
-      end do
-    else
-      !
-      ! -- xt3d is being used for flow so find where connections are
-      !    permanently confined and precalculate matrix terms case where
-      !    conductances do not depend on head
-      call this%xt3d_iallpc()
-    end if
-    !
-    ! -- Allocate space for precalculated matrix terms
-    if (this%lamatsaved) then
-      call mem_allocate(this%amatpc, this%dis%nja, 'AMATPC', this%memoryPath)
-      njax = this%numextnbrs ! + 1
-      call mem_allocate(this%amatpcx, njax, 'AMATPCX', this%memoryPath)
-    else
-      call mem_allocate(this%amatpc, 0, 'AMATPC', this%memoryPath)
-      call mem_allocate(this%amatpcx, 0, 'AMATPCX', this%memoryPath)
-    end if
-    !
-    ! -- Allocate space for the coefficients saved for the flow calculation.
-    !    For each connection n-m with m > n this holds chat01 followed by
-    !    chati0 for the neighbors of n and chat1j for the neighbors of m.
-    !    Not used for dispersion, where xt3d_fcpc is recalculated when the
-    !    flows change.
-    if (this%ldispersion) then
-      call mem_allocate(this%ichatsv, 0, 'ICHATSV', this%memoryPath)
-      call mem_allocate(this%chatsv, 0, 'CHATSV', this%memoryPath)
-    else
-      call mem_allocate(this%ichatsv, this%dis%con%nja, 'ICHATSV', &
-                        this%memoryPath)
-      nchat = 0
-      do n = 1, this%dis%nodes
-        nnbr0 = this%dis%con%ia(n + 1) - this%dis%con%ia(n) - 1
-        this%ichatsv(this%dis%con%ia(n)) = 0
-        do ipos = this%dis%con%ia(n) + 1, this%dis%con%ia(n + 1) - 1
-          m = this%dis%con%ja(ipos)
-          if (m < n) then
-            this%ichatsv(ipos) = 0
-            cycle
-          end if
-          nnbr1 = this%dis%con%ia(m + 1) - this%dis%con%ia(m) - 1
-          this%ichatsv(ipos) = nchat + 1
-          nchat = nchat + 1 + nnbr0 + nnbr1
-        end do
-      end do
-      call mem_allocate(this%chatsv, nchat, 'CHATSV', this%memoryPath)
-      this%chatsv = DZERO
-    end if
-    !
-    ! -- Allocate the inputs saved to find the connections whose coefficients
-    !    can be reused in xt3d_fc.
-    if (size(this%chatsv) > 0) then
-      call mem_allocate(this%cellinsv, 8, this%dis%nodes, 'CELLINSV', &
-                        this%memoryPath)
-      call mem_allocate(this%icellchg, this%dis%nodes, 'ICELLCHG', &
-                        this%memoryPath)
-      call mem_allocate(this%icondirty, this%dis%nodes, 'ICONDIRTY', &
-                        this%memoryPath)
-      ! -- no input has this value, so all cells count as changed at first
-      this%cellinsv = -huge(DONE)
-      this%icellchg = 1
-      this%icondirty = 1
-    else
-      call mem_allocate(this%cellinsv, 0, 0, 'CELLINSV', this%memoryPath)
-      call mem_allocate(this%icellchg, 0, 'ICELLCHG', this%memoryPath)
-      call mem_allocate(this%icondirty, 0, 'ICONDIRTY', this%memoryPath)
-    end if
+    ! -- Precalculated matrix terms are allocated by xt3d_init_pc when used
+    call mem_allocate(this%amatpc, 0, 'AMATPC', this%memoryPath)
+    call mem_allocate(this%amatpcx, 0, 'AMATPCX', this%memoryPath)
     !
     ! -- Allocate work arrays
     call mem_allocate(this%rmatck, 3, 3, 'RMATCK', this%memoryPath)
-    !
-    ! -- Initialize arrays to zero
     this%rmatck = DZERO
-    if (this%inewton /= 0) then
-      this%qsat = DZERO
-    else if (this%lamatsaved) then
-      this%amatpc = DZERO
-      this%amatpcx = DZERO
-    end if
   end subroutine allocate_arrays
-
-  !> @brief Allocate and populate iallpc array. Set lamatsaved.
-  subroutine xt3d_iallpc(this)
-    ! -- modules
-    use MemoryManagerModule, only: mem_allocate, mem_reallocate
-    ! -- dummy
-    class(Xt3dType) :: this
-    ! -- local
-    integer(I4B) :: n, m, mm, il0, il1
-    integer(I4B) :: nnbr0, nnbr1
-    integer(I4B), dimension(this%nbrmax) :: inbr0, inbr1
-    !
-    if (this%ixt3d == 2) then
-      this%lamatsaved = .false.
-      call mem_allocate(this%iallpc, 0, 'IALLPC', this%memoryPath)
-    else
-      !
-      ! -- allocate memory for iallpc and initialize to 1
-      call mem_allocate(this%iallpc, this%dis%nodes, 'IALLPC', this%memoryPath)
-      do n = 1, this%dis%nodes
-        this%iallpc(n) = 1
-      end do
-      !
-      ! -- Go through cells and connections and set iallpc to 0 if any
-      !    connected cell is not confined
-      do n = 1, this%dis%nodes
-        if (this%icelltype(n) /= 0) then
-          this%iallpc(n) = 0
-          cycle
-        end if
-        nnbr0 = this%dis%con%ia(n + 1) - this%dis%con%ia(n) - 1
-        call this%xt3d_load_inbr(n, nnbr0, inbr0)
-        do il0 = 1, nnbr0
-          m = inbr0(il0)
-          if (m .lt. n) cycle
-          if (this%icelltype(m) /= 0) then
-            this%iallpc(n) = 0
-            this%iallpc(m) = 0
-            cycle
-          end if
-          nnbr1 = this%dis%con%ia(m + 1) - this%dis%con%ia(m) - 1
-          call this%xt3d_load_inbr(m, nnbr1, inbr1)
-          do il1 = 1, nnbr1
-            mm = inbr1(il1)
-            if (this%icelltype(mm) /= 0) then
-              this%iallpc(n) = 0
-              this%iallpc(m) = 0
-              this%iallpc(mm) = 0
-            end if
-          end do
-        end do
-      end do
-      !
-      ! -- If any cells have all permanently confined connections then
-      !    performance can be improved by precalculating coefficients
-      !    so set lamatsaved to true.
-      this%lamatsaved = .false.
-      do n = 1, this%dis%nodes
-        if (this%iallpc(n) == 1) then
-          this%lamatsaved = .true.
-          exit
-        end if
-      end do
-    end if
-    !
-    if (.not. this%lamatsaved) then
-      ! there are no permanently confined connections so deallocate iallpc
-      ! in order to save memory
-      call mem_reallocate(this%iallpc, 0, 'IALLPC', this%memoryPath)
-    end if
-  end subroutine xt3d_iallpc
 
   !> @brief Set various indices for XT3D.
   !<
@@ -1273,28 +774,6 @@ contains
     end associate
   end subroutine xt3d_calc_chat
 
-  !> @brief Get the areas for calculating the coefficients of a connection
-  !!
-  !! With Newton the coefficients are calculated for a unit area and scaled
-  !! by xt3d_scale_newton.
-  !<
-  subroutine xt3d_coeff_areas(this, conn, hnew, ar01, ar10)
-    ! -- dummy
-    class(Xt3dType) :: this
-    type(Xt3dConnectionType), intent(in) :: conn
-    real(DP), intent(inout), dimension(:) :: hnew
-    real(DP), intent(out) :: ar01
-    real(DP), intent(out) :: ar10
-    !
-    if (this%inewton /= 0) then
-      ar01 = DONE
-      ar10 = DONE
-    else
-      call this%xt3d_areas(this%dis%nodes, conn%cell0%n, conn%cell1%n, &
-                           conn%jjs01, .false., ar01, ar10, hnew)
-    end if
-  end subroutine xt3d_coeff_areas
-
   !> @brief Multiply the coefficients of a connection by a factor
   !<
   subroutine xt3d_scale_chat(this, conn, factor)
@@ -1312,51 +791,6 @@ contains
     conn%chati0(1:nnbr0) = conn%chati0(1:nnbr0) * factor
     conn%chat1j(1:nnbr1) = conn%chat1j(1:nnbr1) * factor
   end subroutine xt3d_scale_chat
-
-  !> @brief Add the saturated flow to qsat and scale the coefficients of a
-  !! connection by the actual area (Newton only)
-  !!
-  !! The coefficients must be those for a unit area. The actual area depends
-  !! on the upstream cell, which follows from the sign of qsat.
-  !<
-  subroutine xt3d_scale_newton(this, conn, hnew)
-    ! -- dummy
-    class(Xt3dType) :: this
-    type(Xt3dConnectionType), intent(inout) :: conn
-    real(DP), intent(inout), dimension(:) :: hnew
-    ! -- local
-    integer(I4B) :: n, m
-    real(DP) :: ar01, ar10
-    !
-    n = conn%cell0%n
-    m = conn%cell1%n
-    call this%xt3d_areas(this%dis%nodes, n, m, conn%jjs01, .true., ar01, ar10, &
-                         hnew)
-    this%qsat(conn%ii01) = this%qsat(conn%ii01) + &
-                           this%xt3d_flow(conn, hnew) * ar01
-    call this%xt3d_areas(this%dis%nodes, n, m, conn%jjs01, .false., ar01, ar10, &
-                         hnew, this%qsat(conn%ii01))
-    call this%xt3d_scale_chat(conn, ar01)
-  end subroutine xt3d_scale_newton
-
-  !> @brief Replace the coefficients of a connection by the correction for a
-  !! horizontal flow barrier
-  !<
-  subroutine xt3d_correct_hfb(this, conn, condhfb)
-    ! -- dummy
-    class(Xt3dType) :: this
-    type(Xt3dConnectionType), intent(inout) :: conn
-    real(DP), intent(in) :: condhfb !< barrier conductance, or minus the multiplier
-    ! -- local
-    real(DP) :: term
-    !
-    if (condhfb > DZERO) then
-      term = conn%chat01 / (conn%chat01 + condhfb)
-    else
-      term = -condhfb
-    end if
-    call this%xt3d_scale_chat(conn, -term)
-  end subroutine xt3d_correct_hfb
 
   !> @brief Calculate the flow into cell 0 from cell 1
   !<
@@ -1449,108 +883,6 @@ contains
       end if
     end do
   end subroutine xt3d_load_inbr
-
-  !> @brief Compute interfacial areas.
-  !<
-  subroutine xt3d_areas(this, nodes, n, m, jjs01, lsat, ar01, ar10, hnew, qsat)
-    ! -- modules
-    use SimModule, only: store_error
-    ! -- dummy
-    class(Xt3dType) :: this
-    logical :: lsat
-    integer(I4B) :: nodes, n, m, jjs01
-    real(DP) :: ar01, ar10
-    real(DP), intent(inout), dimension(:), optional :: hnew
-    real(DP), intent(in), optional :: qsat !< saturated flow into n from m; if present, its sign selects the upstream cell
-    ! -- local
-    real(DP) :: topn, botn, topm, botm, thksatn, thksatm
-    real(DP) :: sill_top, sill_bot, tpn, tpm
-    real(DP) :: satups
-    !
-    ! -- Compute area depending on connection type
-    if (this%dis%con%ihc(jjs01) == 0) then
-      !
-      ! -- Vertical connection
-      ar01 = this%dis%con%hwva(jjs01)
-      ar10 = ar01
-    else if (this%inewton /= 0) then
-      !
-      ! -- If Newton horizontal connection
-      if (lsat) then
-        !
-        ! -- lsat true means use full saturation
-        topn = this%dis%top(n)
-        botn = this%dis%bot(n)
-        topm = this%dis%top(m)
-        botm = this%dis%bot(m)
-        thksatn = topn - botn
-        thksatm = topm - botm
-        if (this%dis%con%ihc(jjs01) .eq. 2) then
-          ! -- Vertically staggered
-          sill_top = min(topn, topm)
-          sill_bot = max(botn, botm)
-          tpn = botn + thksatn
-          tpm = botm + thksatm
-          thksatn = max(min(tpn, sill_top) - sill_bot, DZERO)
-          thksatm = max(min(tpm, sill_top) - sill_bot, DZERO)
-        end if
-        ar01 = this%dis%con%hwva(jjs01) * DHALF * (thksatn + thksatm)
-      else
-        ! -- If Newton and lsat=.false., it is assumed that the fully saturated
-        !    areas have already been calculated and are being passed in through
-        !    ar01 and ar10. The actual areas are obtained simply by scaling by
-        !    the upstream saturation.
-        if (present(qsat)) then
-          !
-          ! -- Upstream cell is the cell the saturated xt3d flow comes from.
-          !    Using the flow direction rather than the head difference keeps
-          !    the product of flow and saturation continuous, because the
-          !    xt3d flow across a face is generally not zero when the heads
-          !    of the two cells are equal.
-          if (qsat < DZERO) then
-            satups = this%sat(n)
-          else
-            satups = this%sat(m)
-          end if
-        else
-          !
-          ! -- Every Newton call for the actual area must provide qsat;
-          !    selecting the upstream cell from the head difference instead
-          !    would reintroduce the discontinuity described above
-          call store_error('Program error: xt3d_areas called for a Newton &
-                           &horizontal connection without the saturated &
-                           &flow qsat.', terminate=.TRUE.)
-          satups = DZERO
-        end if
-        ar01 = ar01 * satups
-      end if
-      ar10 = ar01
-    else
-      !
-      ! -- Non-Newton horizontal connection
-      topn = this%dis%top(n)
-      botn = this%dis%bot(n)
-      topm = this%dis%top(m)
-      botm = this%dis%bot(m)
-      thksatn = topn - botn
-      thksatm = topm - botm
-      if (.not. lsat) then
-        thksatn = this%sat(n) * thksatn
-        thksatm = this%sat(m) * thksatm
-      end if
-      if (this%dis%con%ihc(jjs01) == 2) then
-        ! -- Vertically staggered
-        sill_top = min(topn, topm)
-        sill_bot = max(botn, botm)
-        tpn = botn + thksatn
-        tpm = botm + thksatm
-        thksatn = max(min(tpn, sill_top) - sill_bot, DZERO)
-        thksatm = max(min(tpm, sill_top) - sill_bot, DZERO)
-      end if
-      ar01 = this%dis%con%hwva(jjs01) * thksatn
-      ar10 = this%dis%con%hwva(jjs01) * thksatm
-    end if
-  end subroutine xt3d_areas
 
   !> @brief Add contributions from neighbors to amat.
   !<
@@ -1717,107 +1049,6 @@ contains
       end if
     end do
   end subroutine xt3d_rhs
-
-  !> @brief Mark the cells whose connections need new coefficients
-  !!
-  !! Compares the conductivity, angles, saturation and ibound of each cell
-  !! with the values at the previous call. Without Newton, the coefficients
-  !! of connection n-m depend on
-  !!  - the conductivity, angles, saturation and ibound of n and m,
-  !!  - the ibound of the neighbors of n and m, and
-  !!  - if nozee is false, the saturation of the horizontally connected
-  !!    neighbors of n and m (through the connection vectors).
-  !! With Newton the saved coefficients are those before scaling by area, so
-  !! the saturation of n and m only matters through the connection vectors.
-  !! A cell is marked in icondirty if any of these changed for its
-  !! connections; connection n-m must be recomputed if n or m is marked.
-  !<
-  subroutine xt3d_mark_changed(this)
-    ! -- dummy
-    class(Xt3dType) :: this
-    ! -- local
-    integer(I4B) :: n, ii, ichg
-    real(DP), dimension(8) :: cellin
-    !
-    ! -- icellchg is 0 if nothing changed, 1 if only the cell itself is
-    !    affected, 2 if its horizontal neighbors are also affected (saturation
-    !    change when nozee is false) and 3 if all neighbors are (ibound change)
-    do n = 1, this%dis%nodes
-      cellin(1) = this%k11(n)
-      cellin(2) = this%k22(n)
-      cellin(3) = this%k33(n)
-      cellin(4) = this%angle1(n)
-      if (this%nozee) then
-        cellin(5) = DZERO
-        cellin(6) = DZERO
-      else
-        cellin(5) = this%angle2(n)
-        cellin(6) = this%angle3(n)
-      end if
-      cellin(7) = this%sat(n)
-      cellin(8) = real(this%ibound(n), DP)
-      ichg = 0
-      if (any(cellin(1:6) /= this%cellinsv(1:6, n))) ichg = 1
-      if (cellin(7) /= this%cellinsv(7, n)) then
-        if (.not. this%nozee) then
-          ichg = 2
-        else if (this%inewton == 0) then
-          ichg = max(ichg, 1)
-        end if
-      end if
-      if (cellin(8) /= this%cellinsv(8, n)) ichg = 3
-      if (ichg > 0) this%cellinsv(:, n) = cellin
-      this%icellchg(n) = ichg
-    end do
-    !
-    do n = 1, this%dis%nodes
-      this%icondirty(n) = min(this%icellchg(n), 1)
-    end do
-    do n = 1, this%dis%nodes
-      if (this%icellchg(n) < 2) cycle
-      do ii = this%dis%con%ia(n) + 1, this%dis%con%ia(n + 1) - 1
-        if (this%icellchg(n) == 3 .or. &
-            this%dis%con%ihc(this%dis%con%jas(ii)) /= 0) then
-          this%icondirty(this%dis%con%ja(ii)) = 1
-        end if
-      end do
-    end do
-  end subroutine xt3d_mark_changed
-
-  !> @brief Save the coefficients of a connection for reuse and for the flow
-  !! calculation
-  !<
-  subroutine xt3d_save_chat(this, conn)
-    ! -- dummy
-    class(Xt3dType) :: this
-    type(Xt3dConnectionType), intent(in) :: conn
-    ! -- local
-    integer(I4B) :: k, nnbr0, nnbr1
-    !
-    nnbr0 = conn%cell0%nnbr
-    nnbr1 = conn%cell1%nnbr
-    k = this%ichatsv(conn%ii01)
-    this%chatsv(k) = conn%chat01
-    this%chatsv(k + 1:k + nnbr0) = conn%chati0(1:nnbr0)
-    this%chatsv(k + nnbr0 + 1:k + nnbr0 + nnbr1) = conn%chat1j(1:nnbr1)
-  end subroutine xt3d_save_chat
-
-  !> @brief Get the saved coefficients of a connection
-  !<
-  subroutine xt3d_get_chat(this, conn)
-    ! -- dummy
-    class(Xt3dType) :: this
-    type(Xt3dConnectionType), intent(inout) :: conn
-    ! -- local
-    integer(I4B) :: k, nnbr0, nnbr1
-    !
-    nnbr0 = conn%cell0%nnbr
-    nnbr1 = conn%cell1%nnbr
-    k = this%ichatsv(conn%ii01)
-    conn%chat01 = this%chatsv(k)
-    conn%chati0(1:nnbr0) = this%chatsv(k + 1:k + nnbr0)
-    conn%chat1j(1:nnbr1) = this%chatsv(k + nnbr0 + 1:k + nnbr0 + nnbr1)
-  end subroutine xt3d_get_chat
 
   !> @brief Add contributions to flow from neighbors
   !<

@@ -29,7 +29,8 @@ module GwfNpfModule
   use GwfNpfFormulationModule, only: GwfNpfFormulationType, &
                                      GwfNpfFormContainerType, &
                                      MAX_EXT_FLOW_FORMS, &
-                                     DEFAULT_FLOW
+                                     DEFAULT_FLOW, XT3D_FLOW
+  use GwfNpfXt3dModule, only: Xt3dFlowFormulationType
 
   implicit none
 
@@ -115,6 +116,7 @@ module GwfNpfModule
     type(GwfNpfFormContainerType), dimension(MAX_EXT_FLOW_FORMS), private :: &
       flow_formulations !< alternative flow calculations by extension
     class(GwfNpfFormulationType), pointer :: default_form => null() !< default conductance formulation
+    type(Xt3dFlowFormulationType), pointer :: xt3d_form => null() !< xt3d flow formulation, if xt3d is used
   contains
     procedure :: npf_df
     procedure :: npf_ac
@@ -148,6 +150,7 @@ module GwfNpfModule
     procedure, private :: wdmsg => sgwf_npf_wdmsg
     procedure, private :: store_original_k_arrays
     procedure, private :: allocate_arrays
+    procedure, private :: init_xt3d_formulation
     procedure, private :: source_options
     procedure, private :: source_griddata
     procedure, private :: log_options
@@ -401,8 +404,8 @@ contains
       call this%xt3d%xt3d_ar(ibound, this%k11, this%ik33, this%k33, &
                              this%sat, this%ik22, this%k22, &
                              this%iangle1, this%iangle2, this%iangle3, &
-                             this%angle1, this%angle2, this%angle3, &
-                             this%inewton, this%icelltype)
+                             this%angle1, this%angle2, this%angle3)
+      call this%init_xt3d_formulation()
     end if
     !
     ! -- TVK
@@ -410,6 +413,31 @@ contains
       call this%tvk%ar(this%dis)
     end if
   end subroutine npf_ar
+
+  !> @brief Create the xt3d flow formulation and assign the connections to it
+  !!
+  !! The diagonal positions of iformulation keep the default formulation,
+  !! which calculates the cell saturation.
+  !<
+  subroutine init_xt3d_formulation(this)
+    ! -- dummy
+    class(GwfNpftype) :: this
+    ! -- local
+    integer(I4B) :: n, ipos
+    class(GwfNpfFormulationType), pointer :: form
+    !
+    do n = 1, this%dis%nodes
+      do ipos = this%dis%con%ia(n) + 1, this%dis%con%ia(n + 1) - 1
+        this%iformulation(ipos) = XT3D_FLOW
+      end do
+    end do
+    !
+    allocate (this%xt3d_form)
+    call this%xt3d_form%ar(this%xt3d, this%dis, this%ibound, this%icelltype, &
+                           this%sat, this%iformulation, this%inewton)
+    form => this%xt3d_form
+    call this%add_flow_formulation(form, XT3D_FLOW)
+  end subroutine init_xt3d_formulation
 
   !> @brief Read and prepare method for package
   !!
@@ -485,9 +513,7 @@ contains
       else
         !
         ! -- Recompute XT3D coefficients for permanently confined connections
-        if (this%xt3d%lamatsaved .and. .not. this%xt3d%ldispersion) then
-          call this%xt3d%xt3d_fcpc(this%dis%nodes, .true.)
-        end if
+        call this%xt3d_form%update_pc()
       end if
     end if
   end subroutine npf_ad
@@ -604,19 +630,15 @@ contains
     ! local
     integer(I4B) :: iform
 
-    if (this%ixt3d /= 0) then
-      call this%xt3d%xt3d_fc(kiter, matrix_sln, idxglo, rhs, hnew)
-    else
-      ! Each active formulation runs over all connections and adds its
-      ! terms; the default conductance formulation is always active.
-      call this%default_form%fc(kiter, matrix_sln, idxglo, rhs, hnew)
-      do iform = 1, MAX_EXT_FLOW_FORMS
-        if (associated(this%flow_formulations(iform)%form)) then
-          call this%flow_formulations(iform)%form%fc(kiter, matrix_sln, &
-                                                     idxglo, rhs, hnew)
-        end if
-      end do
-    end if
+    ! Each active formulation runs over all connections and adds its
+    ! terms; the default conductance formulation is always active.
+    call this%default_form%fc(kiter, matrix_sln, idxglo, rhs, hnew)
+    do iform = 1, MAX_EXT_FLOW_FORMS
+      if (associated(this%flow_formulations(iform)%form)) then
+        call this%flow_formulations(iform)%form%fc(kiter, matrix_sln, &
+                                                   idxglo, rhs, hnew)
+      end if
+    end do
 
   end subroutine npf_fc
 
@@ -789,25 +811,18 @@ contains
     real(DP), intent(inout), dimension(:) :: rhs
     real(DP), intent(inout), dimension(:) :: hnew
     ! -- local
-    integer(I4B) :: nodes, nja
     integer(I4B) :: iform
     !
     ! -- add newton terms to solution matrix
-    nodes = this%dis%nodes
-    nja = this%dis%con%nja
-    if (this%ixt3d /= 0) then
-      call this%xt3d%xt3d_fn(kiter, nodes, nja, matrix_sln, idxglo, rhs, hnew)
-    else
-      ! Each active formulation runs over all connections and adds its
-      ! newton terms; the default conductance formulation is always active.
-      call this%default_form%fn(kiter, matrix_sln, idxglo, rhs, hnew)
-      do iform = 1, MAX_EXT_FLOW_FORMS
-        if (associated(this%flow_formulations(iform)%form)) then
-          call this%flow_formulations(iform)%form%fn(kiter, matrix_sln, &
-                                                     idxglo, rhs, hnew)
-        end if
-      end do
-    end if
+    ! Each active formulation runs over all connections and adds its
+    ! newton terms; the default conductance formulation is always active.
+    call this%default_form%fn(kiter, matrix_sln, idxglo, rhs, hnew)
+    do iform = 1, MAX_EXT_FLOW_FORMS
+      if (associated(this%flow_formulations(iform)%form)) then
+        call this%flow_formulations(iform)%form%fn(kiter, matrix_sln, &
+                                                   idxglo, rhs, hnew)
+      end if
+    end do
   end subroutine npf_fn
 
   !> @brief Fill newton terms for the default conductance formulation
@@ -1007,18 +1022,14 @@ contains
     !
     ! -- Calculate the flow across each cell face and store in flowja
     !
-    if (this%ixt3d /= 0) then
-      call this%xt3d%xt3d_flowja(hnew, flowja)
-    else
-      ! Each active formulation runs over all connections and adds its
-      ! flows; the default conductance formulation is always active.
-      call this%default_form%cq(hnew, flowja)
-      do iform = 1, MAX_EXT_FLOW_FORMS
-        if (associated(this%flow_formulations(iform)%form)) then
-          call this%flow_formulations(iform)%form%cq(hnew, flowja)
-        end if
-      end do
-    end if
+    ! Each active formulation runs over all connections and adds its
+    ! flows; the default conductance formulation is always active.
+    call this%default_form%cq(hnew, flowja)
+    do iform = 1, MAX_EXT_FLOW_FORMS
+      if (associated(this%flow_formulations(iform)%form)) then
+        call this%flow_formulations(iform)%form%cq(hnew, flowja)
+      end if
+    end do
   end subroutine npf_cq
 
   !> @brief Calculate flows for the default conductance formulation
@@ -1336,6 +1347,13 @@ contains
     if (associated(this%default_form)) then
       deallocate (this%default_form)
       this%default_form => null()
+    end if
+    !
+    ! -- deallocate the xt3d formulation
+    if (associated(this%xt3d_form)) then
+      call this%xt3d_form%da()
+      deallocate (this%xt3d_form)
+      this%xt3d_form => null()
     end if
     !
     ! -- deallocate parent

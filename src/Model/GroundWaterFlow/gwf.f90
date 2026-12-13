@@ -327,7 +327,8 @@ contains
                                              this%x)
     if (this%invsc > 0) call this%vsc%vsc_ar(this%ibound)
     if (this%inbuy > 0) call this%buy%buy_ar(this%npf, this%ibound)
-    if (this%inhfb > 0) call this%hfb%hfb_ar(this%ibound, this%xt3d, this%dis, &
+    if (this%inhfb > 0) call this%hfb%hfb_ar(this%ibound, &
+                                             this%npf%xt3d_form, this%dis, &
                                              this%invsc, this%vsc)
     if (this%insto > 0) call this%sto%sto_ar(this%dis, this%ibound)
     if (this%incsub > 0) call this%csub%csub_ar(this%dis, this%ibound)

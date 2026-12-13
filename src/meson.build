@@ -291,6 +291,7 @@ modflow_sources = files(
     'Model' / 'ModelUtilities' / 'GwfMvrPeriodData.f90',
     'Model' / 'ModelUtilities' / 'GwfNpfExt.f90',
     'Model' / 'ModelUtilities' / 'GwfNpfOptions.f90',
+    'Model' / 'ModelUtilities' / 'GwfNpfXt3d.f90',
     'Model' / 'ModelUtilities' / 'GwfStoExt.f90',
     'Model' / 'ModelUtilities' / 'GwfSfrCommon.f90',
     'Model' / 'ModelUtilities' / 'GwfStorageUtils.f90',
