@@ -132,6 +132,13 @@ contains
   end subroutine qconds
 
   !> @brief Compute "ahat" and "bhat" coefficients for one side of an interface
+  !!
+  !! The flow through the interface, as estimated from the cell, is
+  !!
+  !!    ahat * (hface - h0) + sum over il of bhat(il) * (h(il) - h0)
+  !!
+  !! It is the area times the component, normal to the interface, of the
+  !! product of the conductivity tensor and the gradient from xt3d_gradient.
   !<
   subroutine abhats(nnbrmx, nnbr, inbr, il01, vc, vn, dl0, dln, ck, &
                     allhc, ar01, ahat, bhat)
@@ -150,14 +157,61 @@ contains
     real(DP) :: ahat
     real(DP), dimension(nnbrmx) :: bhat
     ! -- local
+    real(DP), dimension(3) :: gface
+    real(DP), dimension(3, nnbrmx) :: gnbr
+    real(DP), dimension(3) :: vnk
+    integer(I4B) :: il
+    !
+    ! -- Gradient in the cell; depends on geometry only.
+    call xt3d_gradient(nnbrmx, nnbr, inbr, il01, vc, dl0, dln, allhc, &
+                       gface, gnbr)
+    !
+    ! -- Area times the interface normal times the conductivity tensor.
+    vnk = ar01 * matmul(vn(il01, :), ck)
+    !
+    ahat = dot_product(vnk, gface)
+    bhat = 0d0
+    do il = 1, nnbr
+      bhat(il) = dot_product(vnk, gnbr(:, il))
+    end do
+  end subroutine abhats
+
+  !> @brief Compute the coefficients of the gradient in a cell near one of its
+  !! interfaces
+  !!
+  !! The gradient of h (or any other variable) in cell 0 near the interface
+  !! with neighbor il01, in model coordinates, is
+  !!
+  !!    grad h = gface * (hface - h0) + sum over il of gnbr(:, il) * (h(il) - h0)
+  !!
+  !! where hface is the value at the interface. The coefficients depend only
+  !! on the connection geometry and on which neighbors are active, not on the
+  !! conductivity or the interface area. The two cells that share an interface
+  !! each have their own gradient; qconds combines them.
+  !!
+  !! gnbr is zero for neighbor il01 and for inactive neighbors.
+  !<
+  subroutine xt3d_gradient(nnbrmx, nnbr, inbr, il01, vc, dl0, dln, allhc, &
+                           gface, gnbr)
+    ! -- dummy
+    integer(I4B), intent(in) :: nnbrmx !< maximum number of neighbors allowed for a cell
+    integer(I4B), intent(in) :: nnbr !< number of neighbors of the cell
+    integer(I4B), dimension(nnbrmx), intent(in) :: inbr !< neighbors of the cell (0 if inactive)
+    integer(I4B), intent(in) :: il01 !< local number of the neighbor across the interface
+    real(DP), dimension(nnbrmx, 3), intent(in) :: vc !< connection unit-vectors
+    real(DP), dimension(nnbrmx), intent(in) :: dl0 !< lengths contributed by the cell to its connections
+    real(DP), dimension(nnbrmx), intent(in) :: dln !< lengths contributed by the neighbors
+    logical, intent(in) :: allhc !< true if all connections are horizontal
+    real(DP), dimension(3), intent(out) :: gface !< coefficient of (hface - h0)
+    real(DP), dimension(3, nnbrmx), intent(out) :: gnbr !< coefficients of (h(il) - h0)
+    ! -- local
     logical :: iscomp
     real(DP), dimension(nnbrmx, 3) :: vccde
     real(DP), dimension(3, 3) :: rmat
-    real(DP), dimension(3) :: sigma
     real(DP), dimension(nnbrmx) :: bd
     real(DP), dimension(nnbrmx) :: be
-    real(DP), dimension(nnbrmx) :: betad
-    real(DP), dimension(nnbrmx) :: betae
+    real(DP) :: betad
+    real(DP) :: betae
     integer(I4B) :: iml0
     integer(I4B) :: il
     real(DP) :: acd
@@ -170,7 +224,8 @@ contains
     real(DP) :: oodet
     real(DP) :: alphad
     real(DP) :: alphae
-    real(DP) :: dl0il
+    !
+    gnbr = 0d0
     !
     ! -- Determine the basis vectors for local "(c, d, e)" coordinates
     !    associated with the connection between cells 0 and 1, and set the
@@ -185,92 +240,62 @@ contains
     !    on the primary connection.  Otherwise, proceed with basing weights on
     !    information from neighboring connections.
     if (iml0 .eq. 0) then
-      !
-      ! -- Compute ahat and bhat coefficients assuming perpendicular components
-      !    of gradient are zero.
-      sigma(1) = dot_product(vn(il01, :), matmul(ck, rmat(:, 1)))
-      ahat = sigma(1) / dl0(il01)
-      bhat = 0d0
-    else
-      !
-      ! -- Transform local connection unit-vectors from model coordinates to
-      !    "(c, d, e)" coordinates associated with the connection between cells
-      !    0 and 1.
-      call tranvc(nnbrmx, nnbr, rmat, vc, vccde)
-      !
-      ! -- Get "a" and "b" weights for first perpendicular direction.
-      call abwts(nnbrmx, nnbr, inbr, il01, 2, vccde, &
-                 dl0, dln, acd, add, aed, bd)
-      !
-      ! -- If all neighboring connections are user-designated as horizontal, or
-      !    if none have a non-negligible component in the second perpendicular
-      !    direction, assume zero gradient in the second perpendicular direction.
-      !    Otherwise, get "a" and "b" weights for second perpendicular direction
-      !    based on neighboring connections.
-      if (allhc) then
-        ace = 0d0
-        aee = 1d0
-        ade = 0d0
-        be = 0d0
-      else
-        iscomp = .false.
-        do il = 1, nnbr
-          if ((il == il01) .or. (inbr(il) == 0)) then
-            cycle
-          else if (dabs(vccde(il, 3)) > 1d-10) then
-            iscomp = .true.
-            exit
-          end if
-        end do
-        if (iscomp) then
-          call abwts(nnbrmx, nnbr, inbr, il01, 3, vccde, &
-                     dl0, dln, ace, aee, ade, be)
-        else
-          ace = 0d0
-          aee = 1d0
-          ade = 0d0
-          be = 0d0
-        end if
-      end if
-      !
-      ! -- Compute alpha and beta coefficients.
-      determ = add * aee - ade * aed
-      oodet = 1d0 / determ
-      alphad = (acd * aee - ace * aed) * oodet
-      alphae = (ace * add - acd * ade) * oodet
-      betad = 0d0
-      betae = 0d0
-      do il = 1, nnbr
-        ! -- If this is connection (0,1) or inactive, skip.
-        if ((il == il01) .or. (inbr(il) == 0)) cycle
-        betad(il) = (bd(il) * aee - be(il) * aed) * oodet
-        betae(il) = (be(il) * add - bd(il) * ade) * oodet
-      end do
-      !
-      ! -- Compute sigma coefficients.
-      sigma = matmul(vn(il01, :), matmul(ck, rmat))
-      !
-      ! -- Compute ahat and bhat coefficients.
-      ahat = (sigma(1) - sigma(2) * alphad - sigma(3) * alphae) / dl0(il01)
-      bhat = 0d0
-      do il = 1, nnbr
-        ! -- If this is connection (0,1) or inactive, skip.
-        if ((il == il01) .or. (inbr(il) == 0)) cycle
-        dl0il = dl0(il) + dln(il)
-        bhat(il) = (sigma(2) * betad(il) + sigma(3) * betae(il)) / dl0il
-      end do
-      ! -- Set the bhat for connection (0,1) to zero here, since we have been
-      !    skipping it in our do loops to avoiding explicitly computing it.
-      !    This will carry through to the corresponding chati0 and chat1j value,
-      !    so that they too are zero.
-      bhat(il01) = 0d0
-      !
+      gface = rmat(:, 1) / dl0(il01)
+      return
     end if
     !
-    ! -- Multiply by area.
-    ahat = ahat * ar01
-    bhat = bhat * ar01
-  end subroutine abhats
+    ! -- Transform local connection unit-vectors from model coordinates to
+    !    "(c, d, e)" coordinates associated with the connection between cells
+    !    0 and 1.
+    call tranvc(nnbrmx, nnbr, rmat, vc, vccde)
+    !
+    ! -- Get "a" and "b" weights for first perpendicular direction.
+    call abwts(nnbrmx, nnbr, inbr, il01, 2, vccde, &
+               dl0, dln, acd, add, aed, bd)
+    !
+    ! -- If all neighboring connections are user-designated as horizontal, or
+    !    if none have a non-negligible component in the second perpendicular
+    !    direction, assume zero gradient in the second perpendicular direction.
+    !    Otherwise, get "a" and "b" weights for second perpendicular direction
+    !    based on neighboring connections.
+    iscomp = .false.
+    if (.not. allhc) then
+      do il = 1, nnbr
+        if ((il == il01) .or. (inbr(il) == 0)) then
+          cycle
+        else if (dabs(vccde(il, 3)) > 1d-10) then
+          iscomp = .true.
+          exit
+        end if
+      end do
+    end if
+    if (iscomp) then
+      call abwts(nnbrmx, nnbr, inbr, il01, 3, vccde, &
+                 dl0, dln, ace, aee, ade, be)
+    else
+      ace = 0d0
+      aee = 1d0
+      ade = 0d0
+      be = 0d0
+    end if
+    !
+    ! -- Compute alpha coefficients and the coefficient for the interface.
+    determ = add * aee - ade * aed
+    oodet = 1d0 / determ
+    alphad = (acd * aee - ace * aed) * oodet
+    alphae = (ace * add - acd * ade) * oodet
+    gface = (rmat(:, 1) - alphad * rmat(:, 2) - alphae * rmat(:, 3)) / dl0(il01)
+    !
+    ! -- Compute beta coefficients and the coefficients for the neighbors.
+    do il = 1, nnbr
+      ! -- If this is connection (0,1) or inactive, skip.
+      if ((il == il01) .or. (inbr(il) == 0)) cycle
+      betad = (bd(il) * aee - be(il) * aed) * oodet
+      betae = (be(il) * add - bd(il) * ade) * oodet
+      gnbr(:, il) = (betad * rmat(:, 2) + betae * rmat(:, 3)) &
+                    / (dl0(il) + dln(il))
+    end do
+  end subroutine xt3d_gradient
 
   !> @brief Compute the matrix that rotates the model-coordinate axes to the
   !! "(c, d, e)-coordinate" axes associated with a connection.
