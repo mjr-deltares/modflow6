@@ -1,0 +1,3 @@
+section = "fixes"
+subsection = "internal"
+description = "When the Newton-Raphson formulation was used with the XT3D option of the Node Property Flow (NPF) Package, a Newton term was added for vertical connections if the water table was in the upstream cell. The flow across a vertical connection is not scaled by saturation, so the term did not belong in the Jacobian matrix. It canceled at convergence and did not affect converged heads, but it could increase the number of outer iterations. The term is no longer added."
