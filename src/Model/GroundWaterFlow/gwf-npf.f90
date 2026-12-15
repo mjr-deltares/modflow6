@@ -1088,8 +1088,14 @@ contains
     integer(I4B) :: ihc
     !
     ihc = this%dis%con%ihc(this%dis%con%jas(icon))
-    hyn = this%hy_eff(n, m, ihc, ipos=icon)
-    hym = this%hy_eff(m, n, ihc, ipos=icon)
+    ! hcond and vcond use the effective K only if one of the cells is
+    ! convertible, else they return the saturated conductance
+    hyn = DZERO
+    hym = DZERO
+    if (this%icelltype(n) /= 0 .or. this%icelltype(m) /= 0) then
+      hyn = this%hy_eff(n, m, ihc, ipos=icon)
+      hym = this%hy_eff(m, n, ihc, ipos=icon)
+    end if
     !
     if (ihc == C3D_VERTICAL) then
       condnm = vcond(this%ibound(n), this%ibound(m), &
